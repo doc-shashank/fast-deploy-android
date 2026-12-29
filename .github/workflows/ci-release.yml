@@ -1,11 +1,24 @@
-name: CI & Release
+name: CI & Auto-Tag
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    paths:
+      - "VERSION"
+      - "build.ps1"
+      - "cli/**"
+      - "android/**"
+      - "installer/**"
+      - ".github/workflows/ci-release.yml"
   pull_request:
     branches: [main]
+    paths:
+      - "VERSION"
+      - "build.ps1"
+      - "cli/**"
+      - "android/**"
+      - "installer/**"
+      - ".github/workflows/ci-release.yml"
 
 permissions:
   contents: write
@@ -34,15 +47,15 @@ jobs:
         with:
           packages: platform-tools platforms;android-35 build-tools;35.0.0
 
-      - name: Determine release version
+      - name: Determine package version
         id: version
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -match '^v(.+)$') {
-            "value=$($Matches[1])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          } else {
-            "value=0.0.1" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          $v = (Get-Content -Path "VERSION" -Raw).Trim()
+          if ($v -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid VERSION '$v'; expected MAJOR.MINOR.PATCH."
           }
+          "value=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Configure Android release signing (optional)
         shell: pwsh
@@ -81,9 +94,55 @@ jobs:
           name: fastdeploy-${{ steps.version.outputs.value }}
           path: artifacts/*
 
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  auto-tag:
+    needs: build-and-package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository with tags
+        uses: actions/checkout@v4
         with:
-          files: artifacts/*
-          generate_release_notes: true
+          fetch-depth: 0
+
+      - name: Create and push git tag when VERSION is higher than latest tag
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          with open("VERSION", encoding="utf-8") as f:
+              version = f.read().strip()
+
+          m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+          if not m:
+              print(f"Invalid VERSION '{version}'; expected MAJOR.MINOR.PATCH.", file=sys.stderr)
+              sys.exit(1)
+
+          current = tuple(int(x) for x in m.groups())
+          tags_out = subprocess.check_output(["git", "tag", "-l", "v*"], text=True).splitlines()
+
+          parsed = []
+          for t in tags_out:
+              tm = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", t.strip())
+              if tm:
+                  parsed.append((tuple(int(x) for x in tm.groups()), t.strip()))
+
+          if parsed:
+              highest_ver, highest_tag = max(parsed, key=lambda item: item[0])
+              if current <= highest_ver:
+                  print(f"VERSION {version} is not higher than latest tag {highest_tag}; skipping auto-tag.")
+                  sys.exit(0)
+              print(f"VERSION {version} > {highest_tag}; creating tag v{version}.")
+          else:
+              print(f"No existing v* tags found; creating initial tag v{version}.")
+
+          tag_name = f"v{version}"
+          subprocess.check_call(["git", "config", "user.name", "github-actions[bot]"])
+          subprocess.check_call(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
+          subprocess.check_call(["git", "tag", "-a", tag_name, "-m", f"Version {version}"])
+          subprocess.check_call(["git", "push", "origin", tag_name])
+          print(f"Successfully pushed tag {tag_name} (pre-release state; no GitHub Release created).")
+          PY

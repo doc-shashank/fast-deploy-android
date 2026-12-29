@@ -4,13 +4,21 @@
     Android Companion App (Kotlin Compose + Hilt + R8), and the Inno Setup Windows installer.
 #>
 param(
-    [string]$Version = "0.0.1",
+    [string]$Version = "",
     [switch]$SkipTests,
     [switch]$SkipInstaller
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $versionFile = Join-Path $RepoRoot "VERSION"
+    if (Test-Path $versionFile) {
+        $Version = (Get-Content -Path $versionFile -Raw).Trim()
+    } else {
+        $Version = "0.0.1"
+    }
+}
 $StagingDir = Join-Path $RepoRoot "staging"
 $StagingCli = Join-Path $StagingDir "cli"
 $StagingCompanion = Join-Path $StagingDir "companion"
