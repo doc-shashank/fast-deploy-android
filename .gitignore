@@ -1,0 +1,29 @@
+# .NET / C#
+bin/
+obj/
+*.user
+*.suo
+*.cache
+.vs/
+TestResults/
+artifacts/
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+*.keystore
+*.jks
+*.ap_
+*.dex
+
+# Inno Setup
+installer/output/
+
+# Staging & OS
+staging/
+.DS_Store
+Thumbs.db

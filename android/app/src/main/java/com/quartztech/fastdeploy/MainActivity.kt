@@ -1,0 +1,88 @@
+package com.quartztech.fastdeploy
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
+import com.quartztech.fastdeploy.ui.MainViewModel
+import com.quartztech.fastdeploy.ui.ManagedAppsScreen
+import com.quartztech.fastdeploy.ui.theme.FastDeployTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: MainViewModel by viewModels {
+        val app = application as FastDeployApp
+        MainViewModel.Factory(app.repository, app.bridgeCoordinator)
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* optional */ }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        requestNotificationPermissionIfNeeded()
+        handleIncomingIntent(intent)
+
+        setContent {
+            FastDeployTheme {
+                ManagedAppsScreen(
+                    viewModel = viewModel,
+                    onLaunchApp = ::launchManagedApp,
+                    onUninstallApp = ::requestUninstallApp
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.getStringExtra(EXTRA_ACTION)
+        val token = intent.getStringExtra(EXTRA_TOKEN)
+        if (action == ACTION_CONFIRM_INSTALL && !token.isNullOrBlank()) {
+            (application as FastDeployApp).bridgeCoordinator.activateSession(token)
+        }
+    }
+
+    private fun launchManagedApp(packageName: String) {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: return
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(launchIntent)
+    }
+
+    private fun requestUninstallApp(packageName: String) {
+        val uninstallIntent = Intent(Intent.ACTION_DELETE).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        startActivity(uninstallIntent)
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    companion object {
+        const val EXTRA_ACTION = "fastdeploy_action"
+        const val EXTRA_TOKEN = "fastdeploy_token"
+        const val ACTION_CONFIRM_INSTALL = "CONFIRM_INSTALL"
+    }
+}
