@@ -130,6 +130,90 @@ public sealed class CompanionBridgeTests
         Assert.Equal(3, postAttempts);
     }
 
+    [Fact]
+    public async Task OpenSession_RemovesStaleCompanionForwardsForTargetOnly()
+    {
+        await using var server = new RawLoopbackHttpServer(req =>
+            req.Path == "/health"
+                ? (200, "OK", """{"status":"ok","version":"0.0.2"}""")
+                : (404, "Not Found", """{"error":"not_found"}"""));
+
+        var target = "192.168.1.42:37000";
+        var adb = new StubBridgeAdbGateway(server.Port)
+        {
+            ExistingForwards =
+            [
+                new AdbForwardSnapshot(target, "tcp:51001", $"tcp:{CompanionConstants.DeviceBridgePort}"),
+                new AdbForwardSnapshot(target, "tcp:8081", "tcp:8081"),
+                new AdbForwardSnapshot("192.168.1.99:37000", "tcp:51002", $"tcp:{CompanionConstants.DeviceBridgePort}")
+            ]
+        };
+        var bridge = new CompanionBridge(adb);
+
+        var session = await bridge.OpenSessionAsync(target);
+        Assert.Single(adb.RemovedForwards);
+        Assert.Equal((target, 51001), adb.RemovedForwards[0]);
+
+        await session.DisposeAsync();
+        await session.DisposeAsync(); // idempotent
+
+        Assert.Equal(2, adb.RemovedForwards.Count);
+        Assert.Equal((target, server.Port), adb.RemovedForwards[1]);
+    }
+
+    [Fact]
+    public async Task RequestAndAwaitApproval_WhenCancelled_NotifiesCompanionCancelAndRemovesForward()
+    {
+        var cancelCalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var server = new RawLoopbackHttpServer(req =>
+        {
+            if (req.Method == "GET" && req.Path == "/health")
+                return (200, "OK", """{"status":"ok","version":"0.0.2"}""");
+
+            if (req.Method == "POST" && req.Path == "/v1/requests")
+                return (202, "Accepted", """{"requestId":"req-cancel","status":"pending"}""");
+
+            if (req.Method == "GET" && req.Path.EndsWith("/status", StringComparison.Ordinal))
+                return (200, "OK", """{"requestId":"req-cancel","status":"pending"}""");
+
+            if (req.Method == "POST" && req.Path.EndsWith("/cancel", StringComparison.Ordinal))
+            {
+                cancelCalled.TrySetResult(true);
+                return (200, "OK", """{"status":"cancelled"}""");
+            }
+
+            return (404, "Not Found", """{"error":"not_found"}""");
+        });
+
+        var target = "192.168.1.42:37000";
+        var adb = new StubBridgeAdbGateway(server.Port);
+        var bridge = new CompanionBridge(adb);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+
+        await using (var session = await bridge.OpenSessionAsync(target))
+        {
+            var approvalReq = new InstallApprovalRequest(
+                RequestId: session.RequestId,
+                PackageName: "com.example.demo",
+                AppLabel: "Demo App",
+                VersionName: "1.0.0",
+                VersionCode: 1,
+                FileSizeBytes: 1024,
+                Sha256: new string('c', 64),
+                HostName: "TEST-PC",
+                TimeoutSeconds: 30,
+                RequestedAtUtc: DateTimeOffset.UtcNow);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                session.RequestAndAwaitApprovalAsync(approvalReq, TimeSpan.FromSeconds(10), cts.Token));
+        }
+
+        Assert.True(cancelCalled.Task.IsCompletedSuccessfully);
+        Assert.Contains((target, server.Port), adb.RemovedForwards);
+    }
+
     private static void AssertHasExplicitContentLengthWithoutChunked(CapturedHttpRequest req)
     {
         var hasTransferEncodingChunked = req.Headers.TryGetValue("transfer-encoding", out var te) &&
@@ -333,6 +417,8 @@ public sealed class CompanionBridgeTests
     private sealed class StubBridgeAdbGateway(int forwardedPort) : IAdbGateway
     {
         public AdbOperationResult LaunchResult { get; set; } = new(0, "Starting: Intent", "");
+        public List<AdbForwardSnapshot> ExistingForwards { get; init; } = [];
+        public List<(string Target, int LocalPort)> RemovedForwards { get; } = [];
 
         public string ExecutablePath => "adb";
         public Task<string?> GetVersionAsync(CancellationToken cancellationToken = default) => Task.FromResult<string?>("1.0.41");
@@ -343,8 +429,14 @@ public sealed class CompanionBridgeTests
         public Task<string?> GetPropAsync(string target, string propertyName, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
         public Task<bool> IsPackageInstalledAsync(string target, string packageName, CancellationToken cancellationToken = default) => Task.FromResult(true);
         public Task<AdbOperationResult> InstallApkAsync(string target, string apkPath, bool allowDowngrade, bool grantPermissions, CancellationToken cancellationToken = default) => Task.FromResult(new AdbOperationResult(0, "Success", ""));
+        public Task<IReadOnlyList<AdbForwardSnapshot>> ListForwardsAsync(string target, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AdbForwardSnapshot>>(ExistingForwards);
         public Task<int> ForwardToDevicePortAsync(string target, int devicePort, CancellationToken cancellationToken = default) => Task.FromResult(forwardedPort);
-        public Task RemoveForwardAsync(string target, int localPort, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task RemoveForwardAsync(string target, int localPort, CancellationToken cancellationToken = default)
+        {
+            RemovedForwards.Add((target, localPort));
+            return Task.CompletedTask;
+        }
         public Task<AdbOperationResult> LaunchCompanionForConfirmationAsync(string target, string activityComponent, string sessionToken, string requestId, CancellationToken cancellationToken = default) =>
             Task.FromResult(LaunchResult);
         public Task<AdbOperationResult> LaunchAppAsync(string target, string packageName, CancellationToken cancellationToken = default) => Task.FromResult(new AdbOperationResult(0, "ok", ""));

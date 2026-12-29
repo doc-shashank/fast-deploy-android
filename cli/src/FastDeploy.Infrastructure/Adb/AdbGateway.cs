@@ -127,6 +127,12 @@ public sealed partial class AdbGateway : IAdbGateway
         return RunAsync(args, cancellationToken, TimeSpan.FromMinutes(3));
     }
 
+    public async Task<IReadOnlyList<AdbForwardSnapshot>> ListForwardsAsync(string target, CancellationToken cancellationToken = default)
+    {
+        var res = await RunAsync(["-s", target, "forward", "--list"], cancellationToken, TimeSpan.FromSeconds(5));
+        return res.IsSuccess ? ParseForwardsOutput(res.StdOut) : [];
+    }
+
     public async Task<int> ForwardToDevicePortAsync(string target, int devicePort, CancellationToken cancellationToken = default)
     {
         var res = await RunAsync(["-s", target, "forward", "tcp:0", $"tcp:{devicePort}"], cancellationToken, TimeSpan.FromSeconds(10));
@@ -219,6 +225,21 @@ public sealed partial class AdbGateway : IAdbGateway
             services.Add(new MdnsServiceSnapshot(parts[0], parts[1], parts[2]));
         }
         return services;
+    }
+
+    public static IReadOnlyList<AdbForwardSnapshot> ParseForwardsOutput(string stdout)
+    {
+        var forwards = new List<AdbForwardSnapshot>();
+        foreach (var rawLine in stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            if (string.IsNullOrEmpty(line)) continue;
+
+            var parts = WhitespaceRegex().Split(line);
+            if (parts.Length < 3) continue;
+            forwards.Add(new AdbForwardSnapshot(parts[0], parts[1], parts[2]));
+        }
+        return forwards;
     }
 
     [GeneratedRegex(@"\s+")]

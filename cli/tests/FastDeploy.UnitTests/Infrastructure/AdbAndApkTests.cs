@@ -43,6 +43,23 @@ public sealed class AdbAndApkTests : IDisposable
     }
 
     [Fact]
+    public void ParseForwardsOutput_ParsesEntriesCorrectly()
+    {
+        const string forwardsOut = """
+            192.168.1.42:37891 tcp:54321 tcp:47832
+            192.168.1.42:37891 tcp:8081 tcp:8081
+            emulator-5554 tcp:55111 tcp:47832
+            """;
+
+        var forwards = AdbGateway.ParseForwardsOutput(forwardsOut);
+        Assert.Equal(3, forwards.Count);
+        Assert.Equal("192.168.1.42:37891", forwards[0].Target);
+        Assert.Equal("tcp:54321", forwards[0].Local);
+        Assert.Equal("tcp:47832", forwards[0].Remote);
+        Assert.Equal("emulator-5554", forwards[2].Target);
+    }
+
+    [Fact]
     public async Task JsonDeviceRepository_PersistsAndReloadsDevices()
     {
         var path = Path.Combine(_tempDir, "devices.json");

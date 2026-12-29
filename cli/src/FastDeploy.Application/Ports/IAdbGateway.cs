@@ -19,6 +19,12 @@ public sealed record MdnsServiceSnapshot(
     string Endpoint
 );
 
+public sealed record AdbForwardSnapshot(
+    string Target,
+    string Local,
+    string Remote
+);
+
 public interface IAdbGateway
 {
     string ExecutablePath { get; }
@@ -30,6 +36,8 @@ public interface IAdbGateway
     Task<string?> GetPropAsync(string target, string propertyName, CancellationToken cancellationToken = default);
     Task<bool> IsPackageInstalledAsync(string target, string packageName, CancellationToken cancellationToken = default);
     Task<AdbOperationResult> InstallApkAsync(string target, string apkPath, bool allowDowngrade, bool grantPermissions, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<AdbForwardSnapshot>> ListForwardsAsync(string target, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AdbForwardSnapshot>>([]);
     Task<int> ForwardToDevicePortAsync(string target, int devicePort, CancellationToken cancellationToken = default);
     Task RemoveForwardAsync(string target, int localPort, CancellationToken cancellationToken = default);
     Task<AdbOperationResult> LaunchCompanionForConfirmationAsync(string target, string activityComponent, string sessionToken, string requestId, CancellationToken cancellationToken = default);

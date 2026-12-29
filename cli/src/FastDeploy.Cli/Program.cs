@@ -40,9 +40,50 @@ public static class Program
             Error = console.Error
         };
 
+        using var shutdownCts = new CancellationTokenSource();
+        ConsoleCancelEventHandler cancelHandler = (_, e) =>
+        {
+            if (!shutdownCts.IsCancellationRequested)
+            {
+                e.Cancel = true;
+                shutdownCts.Cancel();
+            }
+        };
+        Console.CancelKeyPress += cancelHandler;
+
         try
         {
-            return await root.Parse(args).InvokeAsync(config);
+            return await root.Parse(args).InvokeAsync(config, shutdownCts.Token);
+        }
+        catch (OperationCanceledException) when (shutdownCts.IsCancellationRequested)
+        {
+            var json = args.Any(a => string.Equals(a, "--json", StringComparison.Ordinal));
+            var silent = args.Any(a => string.Equals(a, "--silent", StringComparison.Ordinal));
+            if (json)
+            {
+                var payload = new
+                {
+                    status = "error",
+                    exitCode = ExitCodes.GeneralError,
+                    error = new
+                    {
+                        code = "Cli.Cancelled",
+                        description = "Operation cancelled by user.",
+                        type = ErrorType.Failure.ToString()
+                    }
+                };
+                console.Error.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+                }));
+            }
+            else if (!silent)
+            {
+                console.Error.WriteLine("Error [Cli.Cancelled]: Operation cancelled by user.");
+            }
+
+            return ExitCodes.GeneralError;
         }
         catch (Exception ex)
         {
@@ -73,6 +114,10 @@ public static class Program
             }
 
             return ExitCodes.GeneralError;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= cancelHandler;
         }
     }
 

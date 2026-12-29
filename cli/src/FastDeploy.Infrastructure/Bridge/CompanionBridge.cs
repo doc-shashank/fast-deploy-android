@@ -37,6 +37,8 @@ public sealed class CompanionBridge : ICompanionBridge
             launchResult.CombinedOutput.Contains("Exception", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"Failed to launch Companion App: {launchResult.CombinedOutput}");
 
+        await RemoveStaleForwardsAsync(adbTarget, CompanionConstants.DeviceBridgePort, cancellationToken);
+
         var localPort = await _adb.ForwardToDevicePortAsync(adbTarget, CompanionConstants.DeviceBridgePort, cancellationToken);
         var baseUri = new Uri($"http://127.0.0.1:{localPort}");
 
@@ -53,17 +55,82 @@ public sealed class CompanionBridge : ICompanionBridge
         }
     }
 
-    private sealed class Session(
-        IAdbGateway adb,
-        HttpClient http,
-        string adbTarget,
-        int localPort,
-        Uri baseUri,
-        string sessionToken,
-        string requestId) : ICompanionBridgeSession
+    private async Task RemoveStaleForwardsAsync(string adbTarget, int devicePort, CancellationToken cancellationToken)
     {
-        private bool _disposed;
-        public string RequestId => requestId;
+        var remoteSpec = $"tcp:{devicePort}";
+        try
+        {
+            var existing = await _adb.ListForwardsAsync(adbTarget, cancellationToken);
+            foreach (var forward in existing)
+            {
+                if (!string.Equals(forward.Target, adbTarget, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!string.Equals(forward.Remote, remoteSpec, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!forward.Local.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!int.TryParse(forward.Local["tcp:".Length..], out var staleLocalPort) || staleLocalPort <= 0)
+                    continue;
+
+                try
+                {
+                    await _adb.RemoveForwardAsync(adbTarget, staleLocalPort, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Best-effort cleanup of stale forwards
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            // Best-effort sweep; do not block new session creation
+        }
+    }
+
+    private sealed class Session : ICompanionBridgeSession
+    {
+        private readonly IAdbGateway _adb;
+        private readonly HttpClient _http;
+        private readonly string _adbTarget;
+        private readonly int _localPort;
+        private readonly Uri _baseUri;
+        private readonly string _sessionToken;
+        private readonly string _requestId;
+        private int _disposed;
+
+        public Session(
+            IAdbGateway adb,
+            HttpClient http,
+            string adbTarget,
+            int localPort,
+            Uri baseUri,
+            string sessionToken,
+            string requestId)
+        {
+            _adb = adb;
+            _http = http;
+            _adbTarget = adbTarget;
+            _localPort = localPort;
+            _baseUri = baseUri;
+            _sessionToken = sessionToken;
+            _requestId = requestId;
+
+            AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+        }
+
+        public string RequestId => _requestId;
 
         public async Task WaitForHealthAsync(TimeSpan maxWait, CancellationToken ct)
         {
@@ -75,8 +142,8 @@ public sealed class CompanionBridge : ICompanionBridge
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, "/health"));
-                    using var resp = await http.SendAsync(req, ct);
+                    using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(_baseUri, "/health"));
+                    using var resp = await _http.SendAsync(req, ct);
                     if (resp.IsSuccessStatusCode) return;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -113,11 +180,11 @@ public sealed class CompanionBridge : ICompanionBridge
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                using var postReq = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v1/requests"));
-                postReq.Headers.Add(CompanionConstants.TokenHeaderName, sessionToken);
+                using var postReq = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseUri, "/v1/requests"));
+                postReq.Headers.Add(CompanionConstants.TokenHeaderName, _sessionToken);
                 postReq.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
 
-                using var postResp = await http.SendAsync(postReq, cancellationToken);
+                using var postResp = await _http.SendAsync(postReq, cancellationToken);
                 if (postResp.IsSuccessStatusCode)
                     break;
 
@@ -135,35 +202,44 @@ public sealed class CompanionBridge : ICompanionBridge
             }
 
             var deadline = DateTimeOffset.UtcNow + timeout;
-            while (DateTimeOffset.UtcNow < deadline)
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                try
+                while (DateTimeOffset.UtcNow < deadline)
                 {
-                    using var statusReq = new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, $"/v1/requests/{request.RequestId}/status"));
-                    statusReq.Headers.Add(CompanionConstants.TokenHeaderName, sessionToken);
-
-                    using var statusResp = await http.SendAsync(statusReq, cancellationToken);
-                    if (statusResp.IsSuccessStatusCode)
+                    cancellationToken.ThrowIfCancellationRequested();
+                    try
                     {
-                        var dto = await statusResp.Content.ReadFromJsonAsync<WireStatusResponse>(cancellationToken: cancellationToken);
-                        switch (dto?.Status?.ToLowerInvariant())
+                        using var statusReq = new HttpRequestMessage(HttpMethod.Get, new Uri(_baseUri, $"/v1/requests/{request.RequestId}/status"));
+                        statusReq.Headers.Add(CompanionConstants.TokenHeaderName, _sessionToken);
+
+                        using var statusResp = await _http.SendAsync(statusReq, cancellationToken);
+                        if (statusResp.IsSuccessStatusCode)
                         {
-                            case "approved":
-                                return new InstallApprovalResult(ApprovalOutcome.Approved, request.RequestId);
-                            case "denied":
-                                return new InstallApprovalResult(ApprovalOutcome.Denied, request.RequestId, dto?.Message);
-                            case "cancelled":
-                                return new InstallApprovalResult(ApprovalOutcome.TimedOut, request.RequestId, dto?.Message);
+                            var dto = await statusResp.Content.ReadFromJsonAsync<WireStatusResponse>(cancellationToken: cancellationToken);
+                            switch (dto?.Status?.ToLowerInvariant())
+                            {
+                                case "approved":
+                                    return new InstallApprovalResult(ApprovalOutcome.Approved, request.RequestId);
+                                case "denied":
+                                    return new InstallApprovalResult(ApprovalOutcome.Denied, request.RequestId, dto?.Message);
+                                case "cancelled":
+                                    return new InstallApprovalResult(ApprovalOutcome.TimedOut, request.RequestId, dto?.Message);
+                            }
                         }
                     }
-                }
-                catch (Exception ex) when (ex is JsonException or HttpRequestException)
-                {
-                    // Retry next tick
-                }
+                    catch (Exception ex) when (ex is JsonException or HttpRequestException)
+                    {
+                        // Retry next tick
+                    }
 
-                await Task.Delay(500, cancellationToken);
+                    await Task.Delay(500, cancellationToken);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                using var cancelCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await TryCancelAsync(request.RequestId, cancelCts.Token);
+                throw;
             }
 
             await TryCancelAsync(request.RequestId, cancellationToken);
@@ -175,10 +251,10 @@ public sealed class CompanionBridge : ICompanionBridge
             try
             {
                 var wire = new WireCompletePayload(notification.Success, notification.AdbOutput, notification.InstalledAtUtc.ToString("O"));
-                using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, $"/v1/requests/{requestId}/complete"));
-                req.Headers.Add(CompanionConstants.TokenHeaderName, sessionToken);
+                using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseUri, $"/v1/requests/{_requestId}/complete"));
+                req.Headers.Add(CompanionConstants.TokenHeaderName, _sessionToken);
                 req.Content = new StringContent(JsonSerializer.Serialize(wire), Encoding.UTF8, "application/json");
-                using var _ = await http.SendAsync(req, cancellationToken);
+                using var _ = await _http.SendAsync(req, cancellationToken);
             }
             catch
             {
@@ -190,18 +266,32 @@ public sealed class CompanionBridge : ICompanionBridge
         {
             try
             {
-                using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, $"/v1/requests/{reqId}/cancel"));
-                req.Headers.Add(CompanionConstants.TokenHeaderName, sessionToken);
-                using var _ = await http.SendAsync(req, ct);
+                using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseUri, $"/v1/requests/{reqId}/cancel"));
+                req.Headers.Add(CompanionConstants.TokenHeaderName, _sessionToken);
+                using var _ = await _http.SendAsync(req, ct);
             }
             catch { /* best effort */ }
         }
 
+        private void OnProcessExit(object? sender, EventArgs e)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                _adb.RemoveForwardAsync(_adbTarget, _localPort, cts.Token).GetAwaiter().GetResult();
+            }
+            catch
+            {
+                // Best-effort cleanup during abrupt process exit
+            }
+        }
+
         public async ValueTask DisposeAsync()
         {
-            if (_disposed) return;
-            _disposed = true;
-            await adb.RemoveForwardAsync(adbTarget, localPort);
+            AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            await _adb.RemoveForwardAsync(_adbTarget, _localPort);
         }
     }
 
