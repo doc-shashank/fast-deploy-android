@@ -114,8 +114,13 @@ dotnet publish (Join-Path $RepoRoot "cli\src\FastDeploy.Cli\FastDeploy.Cli.cspro
     --runtime win-x64 `
     --self-contained false `
     -p:Version=$Version `
+    -p:DebugType=None `
+    -p:DebugSymbols=false `
     --output $StagingCli
 if ($LASTEXITCODE -ne 0) { throw "CLI publish failed." }
+
+# Ensure zero debug symbol files (.pdb) are staged into the installer
+Get-ChildItem -Path $StagingCli -Filter "*.pdb" -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
 
 # 2. Android Companion App audit, unit tests & R8 release APK build
 Write-Host "`n[2/4] Auditing & building Android Companion App (com.quartztech.fastdeploy)..." -ForegroundColor Yellow
