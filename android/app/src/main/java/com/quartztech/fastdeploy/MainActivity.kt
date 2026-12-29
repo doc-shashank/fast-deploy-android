@@ -30,7 +30,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             FastDeployTheme {
@@ -53,6 +55,8 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         val action = intent.getStringExtra(EXTRA_ACTION)
         val token = intent.getStringExtra(EXTRA_TOKEN)
+        intent.removeExtra(EXTRA_ACTION)
+        intent.removeExtra(EXTRA_TOKEN)
         if (action == ACTION_CONFIRM_INSTALL && !token.isNullOrBlank()) {
             viewModel.activateBridgeSession(token)
         }

@@ -1,18 +1,27 @@
 package com.quartztech.fastdeploy.data.source.packages
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import com.quartztech.fastdeploy.data.model.InstalledPackageSnapshot
 import com.quartztech.fastdeploy.di.IoDispatcher
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 internal interface InstalledPackageDataSource {
     suspend fun getInstalledPackage(packageName: String): InstalledPackageSnapshot?
     fun isPackageInstalledSync(packageName: String): Boolean
+    fun observePackageChanges(): Flow<Unit> = emptyFlow()
 }
 
 internal class AndroidInstalledPackageDataSource @Inject constructor(
@@ -57,6 +66,25 @@ internal class AndroidInstalledPackageDataSource @Inject constructor(
             true
         } catch (_: PackageManager.NameNotFoundException) {
             false
+        }
+    }
+
+    override fun observePackageChanges(): Flow<Unit> = callbackFlow {
+        trySend(Unit)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                trySend(Unit)
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        awaitClose {
+            runCatching { context.unregisterReceiver(receiver) }
         }
     }
 }

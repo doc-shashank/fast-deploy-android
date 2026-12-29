@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.Text.Json;
 using FastDeploy.Application;
 using FastDeploy.Application.Ports;
 using FastDeploy.Cli;
@@ -74,10 +75,41 @@ public sealed class CleanCliInvocationTests
         Assert.Empty(stderr);
     }
 
+    [Fact]
+    public async Task Doctor_WhenAdbUnavailable_JsonMode_EmitsDiagnosticsAndReturnsExitCode1()
+    {
+        var (exitCode, stdout, stderr) = await InvokeAsync(["doctor", "--json"], adbAvailable: false);
+
+        Assert.Equal(ExitCodes.GeneralError, exitCode);
+        var jsonText = !string.IsNullOrWhiteSpace(stdout) ? stdout : stderr;
+        Assert.False(string.IsNullOrWhiteSpace(jsonText));
+
+        using var doc = JsonDocument.Parse(jsonText);
+        var root = doc.RootElement;
+        Assert.True(root.TryGetProperty("report", out var report), $"Expected 'report' in doctor JSON output: {jsonText}");
+        Assert.False(report.GetProperty("adbAvailable").GetBoolean());
+        Assert.False(string.IsNullOrWhiteSpace(report.GetProperty("cliVersion").GetString()));
+        Assert.False(string.IsNullOrWhiteSpace(report.GetProperty("registryPath").GetString()));
+        Assert.Equal("Adb.Unavailable", root.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task RootCommand_UsesInjectedHostCliVersionInsteadOfHardcoded001()
+    {
+        var (exitCode, stdout, stderr) = await InvokeAsync([], cliVersion: "0.2.5");
+
+        Assert.Equal(ExitCodes.Success, exitCode);
+        Assert.Contains("v0.2.5", stdout);
+        Assert.DoesNotContain("v0.0.1", stdout);
+        Assert.Empty(stderr);
+    }
+
     private static async Task<(int ExitCode, string StdOut, string StdErr)> InvokeAsync(
         string[] args,
         Device[]? seedDevices = null,
-        ApprovalOutcome approvalOutcome = ApprovalOutcome.Approved)
+        ApprovalOutcome approvalOutcome = ApprovalOutcome.Approved,
+        bool adbAvailable = true,
+        string cliVersion = "0.0.1")
     {
         var console = new FakeCliConsole();
         var services = new ServiceCollection();
@@ -86,11 +118,11 @@ public sealed class CleanCliInvocationTests
         services.AddCli();
 
         services.AddSingleton<IDeviceRepository>(new InMemoryDeviceRepo(seedDevices ?? []));
-        services.AddSingleton<IAdbGateway>(new StubAdbGateway());
+        services.AddSingleton<IAdbGateway>(new StubAdbGateway(adbAvailable));
         services.AddSingleton<IApkInspector>(new StubApkInspector());
         services.AddSingleton<ICompanionBridge>(new StubBridge(approvalOutcome));
         services.AddSingleton<ICompanionApkLocator>(new StubApkLocator());
-        services.AddSingleton<IHostEnvironmentInfo>(new StubHostEnv());
+        services.AddSingleton<IHostEnvironmentInfo>(new StubHostEnv(cliVersion));
 
         await using var sp = services.BuildServiceProvider();
         var root = CommandTreeBuilder.Build(sp);
@@ -120,10 +152,10 @@ public sealed class CleanCliInvocationTests
         public Task<bool> DeleteAsync(string id, CancellationToken ct = default) => Task.FromResult(_map.Remove(id));
     }
 
-    private sealed class StubAdbGateway : IAdbGateway
+    private sealed class StubAdbGateway(bool adbAvailable = true) : IAdbGateway
     {
         public string ExecutablePath => "adb";
-        public Task<string?> GetVersionAsync(CancellationToken ct = default) => Task.FromResult<string?>("1.0.41");
+        public Task<string?> GetVersionAsync(CancellationToken ct = default) => Task.FromResult<string?>(adbAvailable ? "1.0.41" : null);
         public Task<IReadOnlyList<AdbDeviceSnapshot>> ListDevicesAsync(CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<AdbDeviceSnapshot>>([new("192.168.1.42:5555", "device", "Pixel_7", "panther")]);
         public Task<IReadOnlyList<MdnsServiceSnapshot>> ListMdnsServicesAsync(CancellationToken ct = default) =>
@@ -161,10 +193,10 @@ public sealed class CleanCliInvocationTests
     }
 
     private sealed class StubApkLocator : ICompanionApkLocator { public string? ResolveApkPath(string? p = null) => null; }
-    private sealed class StubHostEnv : IHostEnvironmentInfo
+    private sealed class StubHostEnv(string cliVersion = "0.0.1") : IHostEnvironmentInfo
     {
         public string MachineName => "CLI-TEST-HOST";
         public string RuntimeDescription => ".NET 10.0";
-        public string CliVersion => "0.0.1";
+        public string CliVersion => cliVersion;
     }
 }

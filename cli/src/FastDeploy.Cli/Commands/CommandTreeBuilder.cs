@@ -1,4 +1,5 @@
 using System.CommandLine;
+using FastDeploy.Application.Ports;
 using FastDeploy.Cli.Abstractions;
 using FastDeploy.Cli.Commands.Deployments;
 using FastDeploy.Cli.Commands.Devices;
@@ -12,8 +13,9 @@ public static class CommandTreeBuilder
     public static RootCommand Build(IServiceProvider services)
     {
         var globalOptions = new GlobalCliOptions();
+        var version = services.GetService<IHostEnvironmentInfo>()?.CliVersion ?? "0.0.1";
         var root = new RootCommand(
-            "FastDeploy CLI (v0.0.1) — Agent-friendly wireless Android APK deployment with on-device approval.");
+            $"FastDeploy CLI (v{version}) — Agent-friendly wireless Android APK deployment with on-device approval.");
 
         root.Options.Add(globalOptions.Json);
         root.Options.Add(globalOptions.Silent);

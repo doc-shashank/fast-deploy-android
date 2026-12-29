@@ -1,4 +1,5 @@
 using FastDeploy.Application.Ports;
+using FastDeploy.Application.UseCases.Devices;
 using FastDeploy.Domain;
 using FastDeploy.Domain.Deployments;
 using FastDeploy.Domain.Devices;
@@ -28,7 +29,9 @@ public sealed record DeployAppResponse(
     string DeviceId,
     string ResolvedTarget,
     ApkSummaryDto Apk,
-    string AdbOutput
+    string AdbOutput,
+    bool? LaunchSucceeded = null,
+    string? LaunchOutput = null
 );
 
 public sealed class DeployAppHandler(
@@ -61,7 +64,15 @@ public sealed class DeployAppHandler(
         if (await adb.GetVersionAsync(cancellationToken) is null)
             return DeployErrors.AdbUnavailable(adb.ExecutablePath);
 
-        var resolved = await ResolveAndConnectAsync(device, cancellationToken);
+        ResolvedTarget? resolved;
+        try
+        {
+            resolved = await ResolveAndConnectAsync(device, cancellationToken);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return DeployErrors.AdbCommandFailed("devices", ex.Message);
+        }
         if (resolved is null)
             return DeviceErrors.Offline(command.DeviceId);
 
@@ -128,8 +139,14 @@ public sealed class DeployAppHandler(
             if (!installRes.IsSuccess)
                 return DeployErrors.AdbCommandFailed("install", installRes.CombinedOutput);
 
+            bool? launchSucceeded = null;
+            string? launchOutput = null;
             if (command.LaunchAfterInstall)
-                await adb.LaunchAppAsync(resolved.AdbTarget, apk.PackageName, cancellationToken);
+            {
+                var launchRes = await adb.LaunchAppAsync(resolved.AdbTarget, apk.PackageName, cancellationToken);
+                launchSucceeded = launchRes.IsSuccess;
+                launchOutput = launchRes.CombinedOutput;
+            }
 
             return new DeployAppResponse(
                 command.DeviceId,
@@ -142,7 +159,9 @@ public sealed class DeployAppHandler(
                     apk.VersionCode,
                     apk.FileSizeBytes,
                     apk.Sha256),
-                installRes.CombinedOutput);
+                installRes.CombinedOutput,
+                launchSucceeded,
+                launchOutput);
         }
     }
 
@@ -176,16 +195,14 @@ public sealed class DeployAppHandler(
         if (mdnsMatch is not null)
         {
             var connectRes = await adb.ConnectAsync(mdnsMatch.Endpoint, cancellationToken);
-            if (connectRes.IsSuccess && !connectRes.CombinedOutput.Contains("failed", StringComparison.OrdinalIgnoreCase))
+            if (AdbDiscoveryHelpers.IsConnectSuccessful(connectRes))
                 return new ResolvedTarget(mdnsMatch.Endpoint, mdnsMatch.Endpoint);
         }
 
         if (!string.IsNullOrWhiteSpace(device.LastEndpoint))
         {
             var connectRes = await adb.ConnectAsync(device.LastEndpoint, cancellationToken);
-            if (connectRes.IsSuccess &&
-                !connectRes.CombinedOutput.Contains("failed", StringComparison.OrdinalIgnoreCase) &&
-                !connectRes.CombinedOutput.Contains("cannot connect", StringComparison.OrdinalIgnoreCase))
+            if (AdbDiscoveryHelpers.IsConnectSuccessful(connectRes))
             {
                 return new ResolvedTarget(device.LastEndpoint, device.LastEndpoint);
             }

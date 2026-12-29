@@ -69,6 +69,7 @@ fun ManagedAppsScreen(
     onApproveIncoming: (String) -> Unit,
     onDenyIncoming: (String) -> Unit,
     onDismissCompleted: () -> Unit,
+    onDismissStalledInstall: () -> Unit,
     onMessageShown: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -183,7 +184,8 @@ fun ManagedAppsScreen(
             state = uiState.activeDeployState,
             onApprove = onApproveIncoming,
             onDeny = onDenyIncoming,
-            onDismissCompleted = onDismissCompleted
+            onDismissCompleted = onDismissCompleted,
+            onDismissStalledInstall = onDismissStalledInstall
         )
     }
 

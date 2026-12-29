@@ -11,13 +11,28 @@ android {
     compileSdk = 35
 
     defaultConfig {
+        val propVersionName = (findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.0.1"
+        val propVersionCode = (findProperty("versionCode") as? String)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+
         applicationId = "com.quartztech.fastdeploy"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.0.1"
+        versionCode = propVersionCode
+        versionName = propVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    val releaseKeystorePath = System.getenv("FASTDEPLOY_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (releaseKeystorePath != null) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = System.getenv("FASTDEPLOY_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("FASTDEPLOY_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("FASTDEPLOY_KEY_PASSWORD") ?: ""
+            }
+        }
     }
 
     buildTypes {
@@ -28,9 +43,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Sign release builds with debug key when no custom keystore is configured
-            // so locally built APKs can be installed directly via ADB during development.
-            signingConfig = signingConfigs.getByName("debug")
+            // Use configured release keystore when provided (CI/release), falling back to debug for local dev.
+            signingConfig = if (releaseKeystorePath != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

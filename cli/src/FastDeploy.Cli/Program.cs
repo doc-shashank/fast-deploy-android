@@ -1,7 +1,9 @@
 using System.CommandLine;
+using System.Text.Json;
 using FastDeploy.Application;
 using FastDeploy.Cli.Abstractions;
 using FastDeploy.Cli.Commands;
+using FastDeploy.Domain;
 using FastDeploy.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -38,7 +40,40 @@ public static class Program
             Error = console.Error
         };
 
-        return await root.Parse(args).InvokeAsync(config);
+        try
+        {
+            return await root.Parse(args).InvokeAsync(config);
+        }
+        catch (Exception ex)
+        {
+            var json = args.Any(a => string.Equals(a, "--json", StringComparison.Ordinal));
+            var silent = args.Any(a => string.Equals(a, "--silent", StringComparison.Ordinal));
+            if (json)
+            {
+                var payload = new
+                {
+                    status = "error",
+                    exitCode = ExitCodes.GeneralError,
+                    error = new
+                    {
+                        code = "Cli.UnhandledException",
+                        description = ex.Message,
+                        type = ErrorType.Failure.ToString()
+                    }
+                };
+                console.Error.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+                }));
+            }
+            else if (!silent)
+            {
+                console.Error.WriteLine($"Error [Cli.UnhandledException]: {ex.Message}");
+            }
+
+            return ExitCodes.GeneralError;
+        }
     }
 
     private static string? ExtractOptionValue(string[] args, string optionName)

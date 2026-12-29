@@ -85,6 +85,13 @@ public sealed class DeployCliCommand : Command
                 return renderer.WriteFailure(result, json, silent);
 
             var data = result.Value;
+            var plainText = $"Installed {data.Apk.PackageName} ({data.Apk.VersionName}) on '{data.DeviceId}'.";
+            if (data.LaunchSucceeded == false)
+            {
+                var detail = string.IsNullOrWhiteSpace(data.LaunchOutput) ? "unknown error" : data.LaunchOutput;
+                plainText += $"{Environment.NewLine}Warning: Failed to launch app: {detail}";
+            }
+
             renderer.WriteSuccess(
                 new
                 {
@@ -93,9 +100,11 @@ public sealed class DeployCliCommand : Command
                     deviceId = data.DeviceId,
                     resolvedTarget = data.ResolvedTarget,
                     apk = data.Apk,
-                    adbOutput = data.AdbOutput
+                    adbOutput = data.AdbOutput,
+                    launchSucceeded = data.LaunchSucceeded,
+                    launchOutput = data.LaunchOutput
                 },
-                $"Installed {data.Apk.PackageName} ({data.Apk.VersionName}) on '{data.DeviceId}'.",
+                plainText,
                 json,
                 silent);
 

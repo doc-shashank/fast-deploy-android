@@ -153,7 +153,7 @@ begin
   Result := True;
   if not WizardSilent then
   begin
-    if not Exec('cmd.exe', '/C dotnet --list-runtimes | findstr /I "Microsoft.NETCore.App 10."', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    if not Exec('cmd.exe', '/C dotnet --list-runtimes | findstr /I /L /C:"Microsoft.NETCore.App 10."', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
     begin
       MsgBox(
         'FastDeploy requires the .NET 10 Runtime and Android Platform Tools (adb) on PATH.' + #13#10 + #13#10 +

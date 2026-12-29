@@ -67,9 +67,7 @@ public sealed class RegisterDeviceHandler(
         if (!string.IsNullOrWhiteSpace(command.Host))
         {
             var connectRes = await adb.ConnectAsync(command.Host, cancellationToken);
-            if (!connectRes.IsSuccess ||
-                connectRes.CombinedOutput.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
-                connectRes.CombinedOutput.Contains("cannot connect", StringComparison.OrdinalIgnoreCase))
+            if (!AdbDiscoveryHelpers.IsConnectSuccessful(connectRes))
             {
                 return DeviceErrors.Offline(command.DeviceId);
             }
@@ -77,18 +75,30 @@ public sealed class RegisterDeviceHandler(
         }
         else
         {
-            var mdnsServices = await adb.ListMdnsServicesAsync(cancellationToken);
-            var pairIp = command.PairEndpoint?.Split(':')[0];
-            var tlsService = mdnsServices.FirstOrDefault(s =>
-                s.ServiceType.Contains("_adb-tls-connect", StringComparison.OrdinalIgnoreCase) &&
-                (pairIp is null || s.Endpoint.StartsWith(pairIp + ":", StringComparison.OrdinalIgnoreCase)));
+            var pairHost = AdbDiscoveryHelpers.ExtractHost(command.PairEndpoint);
+            var maxAttempts = pairHost is not null ? 5 : 1;
+            MdnsServiceSnapshot? tlsService = null;
+
+            for (var attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                var mdnsServices = await adb.ListMdnsServicesAsync(cancellationToken);
+                tlsService = mdnsServices.FirstOrDefault(s =>
+                    s.ServiceType.Contains("_adb-tls-connect", StringComparison.OrdinalIgnoreCase) &&
+                    (pairHost is null || AdbDiscoveryHelpers.EndpointMatchesHost(s.Endpoint, pairHost)));
+
+                if (tlsService is not null)
+                    break;
+
+                if (attempt + 1 < maxAttempts)
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), timeProvider, cancellationToken);
+            }
 
             if (tlsService is not null)
             {
                 mdnsServiceName = tlsService.ServiceName;
                 resolvedEndpoint = tlsService.Endpoint;
                 var connectRes = await adb.ConnectAsync(tlsService.Endpoint, cancellationToken);
-                if (connectRes.IsSuccess && !connectRes.CombinedOutput.Contains("failed", StringComparison.OrdinalIgnoreCase))
+                if (AdbDiscoveryHelpers.IsConnectSuccessful(connectRes))
                 {
                     target = tlsService.Endpoint;
                 }
@@ -96,7 +106,22 @@ public sealed class RegisterDeviceHandler(
 
             if (target is null)
             {
-                var online = (await adb.ListDevicesAsync(cancellationToken))
+                if (!string.IsNullOrWhiteSpace(command.PairEndpoint))
+                {
+                    return DeviceErrors.Offline(command.DeviceId);
+                }
+
+                IReadOnlyList<AdbDeviceSnapshot> allDevices;
+                try
+                {
+                    allDevices = await adb.ListDevicesAsync(cancellationToken);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return DeployErrors.AdbCommandFailed("devices", ex.Message);
+                }
+
+                var online = allDevices
                     .Where(d => string.Equals(d.State, "device", StringComparison.OrdinalIgnoreCase))
                     .ToList();
 

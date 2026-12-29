@@ -8,6 +8,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
@@ -23,11 +24,12 @@ internal class LocalBridgeServer(
         fun expectedToken(): String?
         fun onIncomingRequest(request: IncomingInstallRequest)
         fun getRequestStatus(requestId: String): ApprovalStatus?
-        fun onCancelRequest(requestId: String)
+        fun onCancelRequest(requestId: String): Boolean
         fun onCompleteRequest(requestId: String, payload: CompleteInstallPayload)
     }
 
     private val running = AtomicBoolean(false)
+    @Volatile
     private var serverSocket: ServerSocket? = null
     private val executor = Executors.newCachedThreadPool()
 
@@ -40,7 +42,15 @@ internal class LocalBridgeServer(
     fun start() {
         if (!running.compareAndSet(false, true)) return
 
-        val socket = ServerSocket(port, 16, InetAddress.getLoopbackAddress())
+        val socket = try {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 16)
+            }
+        } catch (t: Throwable) {
+            running.set(false)
+            throw t
+        }
         serverSocket = socket
 
         executor.execute {
@@ -56,7 +66,7 @@ internal class LocalBridgeServer(
     }
 
     fun stop() {
-        if (!running.compareAndSet(true, false)) return
+        running.set(false)
         try {
             serverSocket?.close()
         } catch (_: IOException) {
@@ -143,8 +153,12 @@ internal class LocalBridgeServer(
         val cancelMatch = CANCEL_REGEX.matchEntire(req.path)
         if (req.method == "POST" && cancelMatch != null) {
             val requestId = cancelMatch.groupValues[1]
-            handler.onCancelRequest(requestId)
-            return HttpResponse(200, "OK", """{"status":"cancelled"}""")
+            val cancelled = handler.onCancelRequest(requestId)
+            return if (cancelled) {
+                HttpResponse(200, "OK", """{"status":"cancelled"}""")
+            } else {
+                HttpResponse(404, "Not Found", """{"error":"request_not_found"}""")
+            }
         }
 
         val completeMatch = COMPLETE_REGEX.matchEntire(req.path)
@@ -205,21 +219,71 @@ internal class LocalBridgeServer(
             }
         }
 
-        val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
-        val body = if (contentLength > 0) {
-            val buf = ByteArray(contentLength)
-            var readTotal = 0
-            while (readTotal < contentLength) {
-                val r = input.read(buf, readTotal, contentLength - readTotal)
-                if (r == -1) break
-                readTotal += r
-            }
-            String(buf, 0, readTotal, StandardCharsets.UTF_8)
+        val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+        val body = if (isChunked) {
+            readChunkedBody(input, MAX_BODY_BYTES) ?: return null
         } else {
-            ""
+            val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+            if (contentLength > 0) {
+                val buf = ByteArray(contentLength)
+                var readTotal = 0
+                while (readTotal < contentLength) {
+                    val r = input.read(buf, readTotal, contentLength - readTotal)
+                    if (r == -1) break
+                    readTotal += r
+                }
+                String(buf, 0, readTotal, StandardCharsets.UTF_8)
+            } else {
+                ""
+            }
         }
 
         return HttpRequest(method, path, headers, body)
+    }
+
+    private fun readChunkedBody(input: BufferedInputStream, maxBytes: Int): String? {
+        val out = ByteArrayOutputStream()
+        while (true) {
+            val sizeLine = readAsciiLine(input) ?: return null
+            val hex = sizeLine.substringBefore(';').trim()
+            val chunkSize = hex.toIntOrNull(16) ?: return null
+            if (chunkSize < 0) return null
+            if (chunkSize == 0) {
+                // Consume trailer headers until blank line
+                while (true) {
+                    val trailer = readAsciiLine(input) ?: break
+                    if (trailer.isEmpty()) break
+                }
+                break
+            }
+            if (out.size() + chunkSize > maxBytes) return null
+            val buf = ByteArray(chunkSize)
+            var readTotal = 0
+            while (readTotal < chunkSize) {
+                val r = input.read(buf, readTotal, chunkSize - readTotal)
+                if (r == -1) return null
+                readTotal += r
+            }
+            out.write(buf, 0, readTotal)
+            // Consume CRLF after chunk data
+            val crlf = readAsciiLine(input) ?: return null
+            if (crlf.isNotEmpty()) return null
+        }
+        return out.toString(StandardCharsets.UTF_8.name())
+    }
+
+    private fun readAsciiLine(input: BufferedInputStream): String? {
+        val line = ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b == -1) return if (line.size() == 0) null else line.toString(StandardCharsets.US_ASCII.name())
+            if (b == '\n'.code) break
+            if (b != '\r'.code) {
+                line.write(b)
+                if (line.size() > MAX_HEADER_BYTES) return null
+            }
+        }
+        return line.toString(StandardCharsets.US_ASCII.name())
     }
 
     private data class HttpRequest(

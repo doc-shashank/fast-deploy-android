@@ -12,10 +12,15 @@ import com.quartztech.fastdeploy.di.ApplicationScope
 import com.quartztech.fastdeploy.di.IoDispatcher
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -25,6 +30,7 @@ interface ManagedAppsRepository {
     val managedAppsStream: Flow<List<ManagedApp>>
     fun observeHistory(packageName: String): Flow<List<DeployHistoryEntry>>
     fun isPackageInstalledSync(packageName: String): Boolean
+    fun refreshInstalledStatus() {}
     suspend fun recordDeployment(request: IncomingInstallRequest, completion: CompleteInstallPayload)
     suspend fun removeRecord(packageName: String)
 }
@@ -37,27 +43,38 @@ internal class DefaultManagedAppsRepository @Inject constructor(
 ) : ManagedAppsRepository {
 
     private val writeMutex = Mutex()
+    private val refreshTick = MutableStateFlow(0L)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override val managedAppsStream: Flow<List<ManagedApp>> = localDataSource
         .observeAllApps()
-        .map { entities ->
-            entities.map { entity ->
-                val live = installedPackageDataSource.getInstalledPackage(entity.packageName)
-                ManagedApp(
-                    packageName = entity.packageName,
-                    appLabel = live?.appLabel ?: entity.appLabel,
-                    versionName = live?.versionName ?: entity.versionName,
-                    versionCode = live?.versionCode ?: entity.versionCode,
-                    sha256 = entity.sha256,
-                    fileSizeBytes = entity.fileSizeBytes,
-                    lastHostName = entity.lastHostName,
-                    lastDeployedAtEpochMs = entity.lastDeployedAtEpochMs,
-                    deployCount = entity.deployCount,
-                    isCurrentlyInstalled = live != null
-                )
+        .flatMapLatest { entities ->
+            merge(
+                installedPackageDataSource.observePackageChanges(),
+                refreshTick.map { Unit }
+            ).map {
+                entities.map { entity ->
+                    val live = installedPackageDataSource.getInstalledPackage(entity.packageName)
+                    ManagedApp(
+                        packageName = entity.packageName,
+                        appLabel = live?.appLabel ?: entity.appLabel,
+                        versionName = live?.versionName ?: entity.versionName,
+                        versionCode = live?.versionCode ?: entity.versionCode,
+                        sha256 = entity.sha256,
+                        fileSizeBytes = entity.fileSizeBytes,
+                        lastHostName = entity.lastHostName,
+                        lastDeployedAtEpochMs = entity.lastDeployedAtEpochMs,
+                        deployCount = entity.deployCount,
+                        isCurrentlyInstalled = live != null
+                    )
+                }
             }
         }
         .flowOn(ioDispatcher)
+
+    override fun refreshInstalledStatus() {
+        refreshTick.update { it + 1L }
+    }
 
     override fun observeHistory(packageName: String): Flow<List<DeployHistoryEntry>> =
         localDataSource.observeHistory(packageName)

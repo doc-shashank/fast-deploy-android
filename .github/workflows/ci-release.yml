@@ -44,10 +44,33 @@ jobs:
             "value=0.0.1" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           }
 
+      - name: Configure Android release signing (optional)
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        shell: pwsh
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          $ksPath = Join-Path $env:RUNNER_TEMP "fastdeploy-release.keystore"
+          [IO.File]::WriteAllBytes($ksPath, [Convert]::FromBase64String($env:KEYSTORE_B64))
+          "FASTDEPLOY_KEYSTORE_PATH=$ksPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "FASTDEPLOY_KEYSTORE_PASSWORD=$env:KEYSTORE_PASS" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "FASTDEPLOY_KEY_ALIAS=$env:KEY_ALIAS" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "FASTDEPLOY_KEY_PASSWORD=$env:KEY_PASS" | Out-File -FilePath $env:GITHUB_ENV -Append
+
       - name: Build, test, audit, and package installer
         shell: pwsh
         run: |
           .\build.ps1 -Version "${{ steps.version.outputs.value }}"
+
+      - name: Cleanup temporary keystore
+        if: always()
+        shell: pwsh
+        run: |
+          $ksPath = Join-Path $env:RUNNER_TEMP "fastdeploy-release.keystore"
+          if (Test-Path $ksPath) { Remove-Item -Force $ksPath }
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

@@ -46,12 +46,20 @@ public sealed class ApkInspector : IApkInspector
             await entryStream.CopyToAsync(ms, cancellationToken);
             manifestBytes = ms.ToArray();
         }
-        catch (InvalidDataException ex)
+        catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException or IOException or ArgumentOutOfRangeException)
         {
             return DeployErrors.InvalidApk($"Invalid APK archive: {ex.Message}");
         }
 
-        var parsedResult = ParseBinaryManifest(manifestBytes);
+        Result<ParsedManifest> parsedResult;
+        try
+        {
+            parsedResult = ParseBinaryManifest(manifestBytes);
+        }
+        catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException or IOException or ArgumentOutOfRangeException)
+        {
+            return DeployErrors.InvalidApk($"Invalid AndroidManifest.xml: {ex.Message}");
+        }
         if (!parsedResult.IsSuccess)
             return parsedResult.Error!;
 
@@ -83,6 +91,9 @@ public sealed class ApkInspector : IApkInspector
 
         if (rootType != ResXmlType)
             return DeployErrors.InvalidApk($"Unsupported AndroidManifest.xml header type: 0x{rootType:X4}.");
+
+        if (rootHeaderSize < 8 || rootHeaderSize > data.Length)
+            return DeployErrors.InvalidApk($"Invalid AndroidManifest.xml root header size: {rootHeaderSize}.");
 
         ms.Position = rootHeaderSize;
         var limit = Math.Min((long)rootSize, data.Length);
@@ -180,6 +191,9 @@ public sealed class ApkInspector : IApkInspector
 
     private static string[] ReadStringPool(byte[] data, int chunkStart, int chunkSize)
     {
+        if (chunkSize < 28)
+            throw new InvalidDataException("String pool chunk is too small.");
+
         using var ms = new MemoryStream(data, chunkStart, chunkSize, writable: false);
         using var br = new BinaryReader(ms, Encoding.UTF8, leaveOpen: true);
 
@@ -192,6 +206,14 @@ public sealed class ApkInspector : IApkInspector
         var stringsStart = br.ReadUInt32();
         _ = br.ReadUInt32();
 
+        if (headerSize < 28 || headerSize > chunkSize)
+            throw new InvalidDataException("Invalid string pool header size.");
+        if (stringsStart > (uint)chunkSize)
+            throw new InvalidDataException("String pool data start exceeds chunk bounds.");
+        var maxEntries = (uint)((chunkSize - headerSize) / 4);
+        if (stringCount > maxEntries)
+            throw new InvalidDataException($"String pool count {stringCount} exceeds chunk capacity {maxEntries}.");
+
         var isUtf8 = (flags & Utf8Flag) != 0;
         var offsets = new uint[stringCount];
         ms.Position = headerSize;
@@ -201,7 +223,7 @@ public sealed class ApkInspector : IApkInspector
         var result = new string[stringCount];
         for (var i = 0; i < stringCount; i++)
         {
-            var strPos = (int)stringsStart + (int)offsets[i];
+            var strPos = (long)stringsStart + offsets[i];
             if (strPos < 0 || strPos >= chunkSize)
             {
                 result[i] = string.Empty;
@@ -213,12 +235,17 @@ public sealed class ApkInspector : IApkInspector
             {
                 _ = ReadUtf8Length(br);
                 var byteLen = ReadUtf8Length(br);
+                if (byteLen < 0 || ms.Position + byteLen > chunkSize)
+                    throw new InvalidDataException("UTF-8 string exceeds string pool chunk bounds.");
                 result[i] = Encoding.UTF8.GetString(br.ReadBytes(byteLen));
             }
             else
             {
                 var charLen = ReadUtf16Length(br);
-                result[i] = Encoding.Unicode.GetString(br.ReadBytes(charLen * 2));
+                var byteLen = (long)charLen * 2;
+                if (charLen < 0 || ms.Position + byteLen > chunkSize)
+                    throw new InvalidDataException("UTF-16 string exceeds string pool chunk bounds.");
+                result[i] = Encoding.Unicode.GetString(br.ReadBytes((int)byteLen));
             }
         }
         return result;

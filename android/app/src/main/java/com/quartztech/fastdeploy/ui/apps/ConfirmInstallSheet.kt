@@ -25,10 +25,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,7 +50,8 @@ fun ConfirmInstallDialog(
     state: ActiveDeployState,
     onApprove: (String) -> Unit,
     onDeny: (String) -> Unit,
-    onDismissCompleted: () -> Unit
+    onDismissCompleted: () -> Unit,
+    onDismissStalledInstall: () -> Unit
 ) {
     Dialog(
         onDismissRequest = {
@@ -76,7 +79,7 @@ fun ConfirmInstallDialog(
                     onDeny = { onDeny(state.request.requestId) }
                 )
 
-                is ActiveDeployState.Installing -> InstallingContent(state)
+                is ActiveDeployState.Installing -> InstallingContent(state, onDismissStalledInstall)
                 is ActiveDeployState.Completed -> CompletedContent(state, onDismissCompleted)
                 ActiveDeployState.Idle -> Unit
             }
@@ -92,15 +95,16 @@ private fun AwaitingConfirmationContent(
 ) {
     val req = state.request
     var nowMs by remember(req.requestId) { mutableLongStateOf(System.currentTimeMillis()) }
+    val totalMs = (req.timeoutSeconds.coerceAtLeast(1)) * 1000L
 
     LaunchedEffect(req.requestId) {
         while (true) {
             nowMs = System.currentTimeMillis()
+            if (nowMs - state.receivedAtEpochMs >= totalMs) break
             delay(250)
         }
     }
 
-    val totalMs = (req.timeoutSeconds.coerceAtLeast(1)) * 1000L
     val elapsedMs = (nowMs - state.receivedAtEpochMs).coerceIn(0L, totalMs)
     val remainingFraction = 1f - (elapsedMs.toFloat() / totalMs.toFloat())
     val remainingSec = ((totalMs - elapsedMs) / 1000L).coerceAtLeast(0L)
@@ -206,7 +210,17 @@ private fun AwaitingConfirmationContent(
 }
 
 @Composable
-private fun InstallingContent(state: ActiveDeployState.Installing) {
+private fun InstallingContent(
+    state: ActiveDeployState.Installing,
+    onDismissStalled: () -> Unit
+) {
+    var showDismiss by remember(state.request.requestId) { mutableStateOf(false) }
+
+    LaunchedEffect(state.request.requestId) {
+        delay(15_000L)
+        showDismiss = true
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -225,6 +239,12 @@ private fun InstallingContent(state: ActiveDeployState.Installing) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (showDismiss) {
+            Spacer(Modifier.height(12.dp))
+            TextButton(onClick = onDismissStalled) {
+                Text("Dismiss")
+            }
+        }
     }
 }
 

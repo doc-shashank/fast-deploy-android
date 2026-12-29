@@ -61,6 +61,8 @@ public sealed partial class AdbGateway : IAdbGateway
         catch (OperationCanceledException)
         {
             try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
+            if (!cancellationToken.IsCancellationRequested)
+                return new AdbOperationResult(-1, string.Empty, $"ADB command timed out after {timeout?.TotalSeconds:0}s.");
             throw;
         }
 
@@ -143,6 +145,20 @@ public sealed partial class AdbGateway : IAdbGateway
         await RunAsync(["-s", target, "forward", "--remove", $"tcp:{localPort}"], cancellationToken, TimeSpan.FromSeconds(5));
     }
 
+    public static IReadOnlyList<string> BuildLaunchCompanionArgs(
+        string target,
+        string activityComponent,
+        string sessionToken,
+        string requestId) =>
+    [
+        "-s", target,
+        "shell", "am", "start", "-W",
+        "-n", activityComponent,
+        "--es", "fastdeploy_action", "CONFIRM_INSTALL",
+        "--es", "fastdeploy_token", sessionToken,
+        "--es", "fastdeploy_request_id", requestId
+    ];
+
     public Task<AdbOperationResult> LaunchCompanionForConfirmationAsync(
         string target,
         string activityComponent,
@@ -151,14 +167,7 @@ public sealed partial class AdbGateway : IAdbGateway
         CancellationToken cancellationToken = default)
     {
         return RunAsync(
-            [
-                "-s", target,
-                "shell", "am", "start",
-                "-n", activityComponent,
-                "--es", "fastdeploy_action", "CONFIRM_INSTALL",
-                "--es", "fastdeploy_token", sessionToken,
-                "--es", "fastdeploy_request_id", requestId
-            ],
+            BuildLaunchCompanionArgs(target, activityComponent, sessionToken, requestId),
             cancellationToken,
             TimeSpan.FromSeconds(15));
     }

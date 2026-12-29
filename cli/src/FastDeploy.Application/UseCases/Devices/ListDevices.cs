@@ -1,5 +1,6 @@
 using FastDeploy.Application.Ports;
 using FastDeploy.Domain;
+using FastDeploy.Domain.Deployments;
 
 namespace FastDeploy.Application.UseCases.Devices;
 
@@ -27,7 +28,15 @@ public sealed class ListDevicesHandler(
     {
         var devices = await repository.ListAllAsync(cancellationToken);
         var adbAvailable = await adb.GetVersionAsync(cancellationToken) is not null;
-        var online = adbAvailable ? await adb.ListDevicesAsync(cancellationToken) : [];
+        IReadOnlyList<AdbDeviceSnapshot> online;
+        try
+        {
+            online = adbAvailable ? await adb.ListDevicesAsync(cancellationToken) : [];
+        }
+        catch (InvalidOperationException ex)
+        {
+            return DeployErrors.AdbCommandFailed("devices", ex.Message);
+        }
         var mdnsServices = adbAvailable ? await adb.ListMdnsServicesAsync(cancellationToken) : [];
 
         var items = devices.Select(device =>

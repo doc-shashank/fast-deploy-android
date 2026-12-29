@@ -33,8 +33,14 @@ public sealed class GetDoctorReportHandler(
         var adbVersion = await adb.GetVersionAsync(cancellationToken);
         var adbAvailable = adbVersion is not null;
         var devices = await repository.ListAllAsync(cancellationToken);
-        var online = adbAvailable ? await adb.ListDevicesAsync(cancellationToken) : [];
-        var mdns = adbAvailable ? await adb.ListMdnsServicesAsync(cancellationToken) : [];
+
+        IReadOnlyList<AdbDeviceSnapshot> online = [];
+        IReadOnlyList<MdnsServiceSnapshot> mdns = [];
+        if (adbAvailable)
+        {
+            try { online = await adb.ListDevicesAsync(cancellationToken); } catch { online = []; }
+            try { mdns = await adb.ListMdnsServicesAsync(cancellationToken); } catch { mdns = []; }
+        }
 
         var report = new DoctorReportResponse(
             CliVersion: hostEnv.CliVersion,
@@ -48,9 +54,6 @@ public sealed class GetDoctorReportHandler(
             RegisteredDeviceCount: devices.Count,
             ConnectedAdbDevices: online,
             MdnsServices: mdns);
-
-        if (!adbAvailable)
-            return DeployErrors.AdbUnavailable(adb.ExecutablePath);
 
         return report;
     }

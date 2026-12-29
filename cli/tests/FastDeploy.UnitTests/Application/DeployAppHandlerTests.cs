@@ -1,6 +1,7 @@
 using FastDeploy.Application.Ports;
 using FastDeploy.Application.UseCases.Deployments;
 using FastDeploy.Application.UseCases.Devices;
+using FastDeploy.Application.UseCases.Diagnostics;
 using FastDeploy.Domain;
 using FastDeploy.Domain.Deployments;
 using FastDeploy.Domain.Devices;
@@ -142,6 +143,176 @@ public sealed class DeployAppHandlerTests
         Assert.Equal(ErrorType.NotFound, missing.Error!.Type);
     }
 
+    [Fact]
+    public async Task Deploy_AdbConnectUnableToConnect_ReturnsDeviceOffline()
+    {
+        var repo = new FakeDeviceRepository(SampleDevice());
+        var adb = new FakeAdbGateway
+        {
+            Devices = [],
+            MdnsServices = [],
+            ConnectResultFactory = endpoint => new AdbOperationResult(0, $"unable to connect to {endpoint}:10061", ""),
+            CompanionInstalled = true
+        };
+        var handler = new DeployAppHandler(repo, adb, new FakeApkInspector(SampleApk()), new FakeCompanionBridge(ApprovalOutcome.Approved), new FakeHostEnv(), new FixedTimeProvider(FixedNow));
+
+        var result = await handler.HandleAsync(new DeployAppCommand("pixel7", "C:\\tmp\\app.apk"));
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("Device.Offline", result.Error!.Code);
+        Assert.Equal(ErrorType.Conflict, result.Error.Type);
+    }
+
+    [Fact]
+    public async Task Register_AdbConnectUnableToConnect_ReturnsDeviceOffline()
+    {
+        var repo = new FakeDeviceRepository();
+        var adb = new FakeAdbGateway
+        {
+            ConnectResultFactory = endpoint => new AdbOperationResult(0, $"unable to connect to {endpoint}:10061", "")
+        };
+        var handler = new RegisterDeviceHandler(repo, adb, new FakeCompanionLocator(null), new FixedTimeProvider(FixedNow));
+
+        var result = await handler.HandleAsync(new RegisterDeviceCommand("pixel9", Host: "192.168.1.42:37000", SkipCompanionInstall: true));
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("Device.Offline", result.Error!.Code);
+        Assert.Equal(ErrorType.Conflict, result.Error.Type);
+    }
+
+    [Fact]
+    public async Task Register_AfterPair_DoesNotSilentlyRegisterUnrelatedOnlineUsbDevice()
+    {
+        // Case 1: mDNS is initially empty and exposes the paired device on poll #2
+        var pollCount = 0;
+        var repo1 = new FakeDeviceRepository();
+        var adb1 = new FakeAdbGateway
+        {
+            Devices = [new AdbDeviceSnapshot("USB-SERIAL-999", "device", "Pixel_USB", "oriole")],
+            ListMdnsHandler = () =>
+            {
+                pollCount++;
+                return pollCount >= 2
+                    ? [new MdnsServiceSnapshot("adb-WIFI123-xyz", "_adb-tls-connect._tcp", "192.168.1.42:39000")]
+                    : [];
+            }
+        };
+        var handler1 = new RegisterDeviceHandler(repo1, adb1, new FakeCompanionLocator(null), new FixedTimeProvider(FixedNow));
+
+        var res1 = await handler1.HandleAsync(new RegisterDeviceCommand(
+            "pixel-wifi",
+            PairEndpoint: "192.168.1.42:41987",
+            PairingCode: "123456",
+            SkipCompanionInstall: true));
+
+        Assert.True(res1.IsSuccess);
+        Assert.Equal("192.168.1.42:39000", res1.Value.Device.LastEndpoint);
+
+        // Case 2: mDNS never appears after --pair -> must fail rather than silently registering unrelated USB device
+        var repo2 = new FakeDeviceRepository();
+        var adb2 = new FakeAdbGateway
+        {
+            Devices = [new AdbDeviceSnapshot("USB-SERIAL-999", "device", "Pixel_USB", "oriole")],
+            MdnsServices = []
+        };
+        var handler2 = new RegisterDeviceHandler(repo2, adb2, new FakeCompanionLocator(null), new FixedTimeProvider(FixedNow));
+
+        var res2 = await handler2.HandleAsync(new RegisterDeviceCommand(
+            "pixel-wifi-missing",
+            PairEndpoint: "192.168.1.42:41987",
+            PairingCode: "123456",
+            SkipCompanionInstall: true));
+
+        Assert.False(res2.IsSuccess);
+    }
+
+    [Fact]
+    public async Task Register_PairWithIpv6Endpoint_MatchesIpv6MdnsService()
+    {
+        var repo = new FakeDeviceRepository();
+        var adb = new FakeAdbGateway
+        {
+            Devices = [],
+            MdnsServices =
+            [
+                new MdnsServiceSnapshot("adb-OTHER-xyz", "_adb-tls-connect._tcp", "[fe80::2]:39999"),
+                new MdnsServiceSnapshot("adb-IPV6-xyz", "_adb-tls-connect._tcp", "[fe80::1]:38888")
+            ]
+        };
+        var handler = new RegisterDeviceHandler(repo, adb, new FakeCompanionLocator(null), new FixedTimeProvider(FixedNow));
+
+        var result = await handler.HandleAsync(new RegisterDeviceCommand(
+            "pixel-ipv6",
+            PairEndpoint: "[fe80::1]:41987",
+            PairingCode: "654321",
+            SkipCompanionInstall: true));
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal("[fe80::1]:38888", result.Value.Device.LastEndpoint);
+        Assert.Contains("[fe80::1]:38888", adb.ConnectedEndpoints);
+    }
+
+    [Fact]
+    public async Task ListDevices_WhenAdbListDevicesThrows_ReturnsFailureResult()
+    {
+        var repo = new FakeDeviceRepository(SampleDevice());
+        var adb = new FakeAdbGateway
+        {
+            ListDevicesHandler = () => throw new InvalidOperationException("adb daemon crashed")
+        };
+        var handler = new ListDevicesHandler(repo, adb);
+
+        var result = await handler.HandleAsync(new ListDevicesQuery());
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("Adb.CommandFailed", result.Error!.Code);
+    }
+
+    [Fact]
+    public async Task Doctor_WhenAdbUnavailable_StillReturnsReportWithEnvironmentDiagnostics()
+    {
+        var repo = new FakeDeviceRepository(SampleDevice());
+        var adb = new FakeAdbGateway { AdbVersion = null };
+        var handler = new GetDoctorReportHandler(repo, adb, new FakeCompanionLocator(null), new FakeHostEnv());
+
+        var result = await handler.HandleAsync(new GetDoctorReportQuery());
+
+        Assert.True(result.IsSuccess);
+        Assert.False(result.Value.AdbAvailable);
+        Assert.Equal("0.0.1", result.Value.CliVersion);
+        Assert.Equal(".NET 10.0", result.Value.DotnetRuntime);
+        Assert.Equal("memory://devices.json", result.Value.RegistryPath);
+        Assert.Equal(1, result.Value.RegisteredDeviceCount);
+    }
+
+    [Fact]
+    public async Task Deploy_WhenLaunchAfterInstallFails_ReportsLaunchFailureInResponse()
+    {
+        var repo = new FakeDeviceRepository(SampleDevice());
+        var adb = new FakeAdbGateway
+        {
+            Devices = [new AdbDeviceSnapshot("192.168.1.42:37000", "device", "Pixel_7", "panther")],
+            CompanionInstalled = true,
+            LaunchAppResult = new AdbOperationResult(1, "", "No activities found to run")
+        };
+        var bridge = new FakeCompanionBridge(ApprovalOutcome.Approved);
+        var handler = new DeployAppHandler(repo, adb, new FakeApkInspector(SampleApk()), bridge, new FakeHostEnv(), new FixedTimeProvider(FixedNow));
+
+        var result = await handler.HandleAsync(new DeployAppCommand("pixel7", "C:\\tmp\\app.apk", LaunchAfterInstall: true));
+
+        Assert.True(result.IsSuccess);
+        Assert.True(adb.LaunchCalled);
+
+        var launchSucceededProp = typeof(DeployAppResponse).GetProperty("LaunchSucceeded");
+        Assert.NotNull(launchSucceededProp);
+        Assert.Equal(false, launchSucceededProp!.GetValue(result.Value));
+
+        var launchOutputProp = typeof(DeployAppResponse).GetProperty("LaunchOutput");
+        Assert.NotNull(launchOutputProp);
+        var launchOutput = launchOutputProp!.GetValue(result.Value) as string;
+        Assert.Contains("No activities found to run", launchOutput ?? string.Empty);
+    }
+
     internal sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
@@ -211,22 +382,33 @@ public sealed class DeployAppHandlerTests
     internal sealed class FakeAdbGateway : IAdbGateway
     {
         public string ExecutablePath => "adb";
+        public string? AdbVersion { get; set; } = "Android Debug Bridge version 1.0.41";
         public List<AdbDeviceSnapshot> Devices { get; set; } = [];
         public List<MdnsServiceSnapshot> MdnsServices { get; set; } = [];
+        public Func<IReadOnlyList<AdbDeviceSnapshot>>? ListDevicesHandler { get; set; }
+        public Func<IReadOnlyList<MdnsServiceSnapshot>>? ListMdnsHandler { get; set; }
+        public Func<string, AdbOperationResult>? ConnectResultFactory { get; set; }
+        public AdbOperationResult LaunchAppResult { get; set; } = new(0, "Events injected: 1", "");
+        public List<string> ConnectedEndpoints { get; } = [];
         public bool CompanionInstalled { get; set; }
         public bool InstallCalled { get; private set; }
         public bool LaunchCalled { get; private set; }
 
         public Task<string?> GetVersionAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<string?>("Android Debug Bridge version 1.0.41");
+            Task.FromResult(AdbVersion);
         public Task<IReadOnlyList<AdbDeviceSnapshot>> ListDevicesAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<AdbDeviceSnapshot>>(Devices);
+            Task.FromResult(ListDevicesHandler is not null ? ListDevicesHandler() : (IReadOnlyList<AdbDeviceSnapshot>)Devices);
         public Task<IReadOnlyList<MdnsServiceSnapshot>> ListMdnsServicesAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<MdnsServiceSnapshot>>(MdnsServices);
+            Task.FromResult(ListMdnsHandler is not null ? ListMdnsHandler() : (IReadOnlyList<MdnsServiceSnapshot>)MdnsServices);
         public Task<AdbOperationResult> PairAsync(string endpoint, string pairingCode, CancellationToken cancellationToken = default) =>
             Task.FromResult(new AdbOperationResult(0, "Successfully paired", ""));
-        public Task<AdbOperationResult> ConnectAsync(string endpoint, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new AdbOperationResult(0, $"connected to {endpoint}", ""));
+        public Task<AdbOperationResult> ConnectAsync(string endpoint, CancellationToken cancellationToken = default)
+        {
+            ConnectedEndpoints.Add(endpoint);
+            return Task.FromResult(ConnectResultFactory is not null
+                ? ConnectResultFactory(endpoint)
+                : new AdbOperationResult(0, $"connected to {endpoint}", ""));
+        }
         public Task<string?> GetPropAsync(string target, string propertyName, CancellationToken cancellationToken = default) =>
             Task.FromResult<string?>(null);
         public Task<bool> IsPackageInstalledAsync(string target, string packageName, CancellationToken cancellationToken = default) =>
@@ -245,7 +427,7 @@ public sealed class DeployAppHandlerTests
         public Task<AdbOperationResult> LaunchAppAsync(string target, string packageName, CancellationToken cancellationToken = default)
         {
             LaunchCalled = true;
-            return Task.FromResult(new AdbOperationResult(0, "Events injected: 1", ""));
+            return Task.FromResult(LaunchAppResult);
         }
     }
 }

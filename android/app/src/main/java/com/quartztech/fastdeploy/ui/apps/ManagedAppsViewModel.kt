@@ -76,6 +76,14 @@ class ManagedAppsViewModel @Inject constructor(
         deployBridgeRepository.dismissCompleted()
     }
 
+    fun dismissStalledInstall() {
+        deployBridgeRepository.dismissStalledInstall()
+    }
+
+    fun refreshInstalledApps() {
+        managedAppsRepository.refreshInstalledStatus()
+    }
+
     fun openHistory(packageName: String) {
         _selectedHistoryPackage.value = packageName
     }

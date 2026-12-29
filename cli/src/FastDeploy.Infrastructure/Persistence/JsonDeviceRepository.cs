@@ -12,6 +12,8 @@ public sealed class JsonDeviceRepository : IDeviceRepository
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
     public string StorageLocation { get; }
 
     public JsonDeviceRepository(string? registryPath = null)
@@ -29,46 +31,78 @@ public sealed class JsonDeviceRepository : IDeviceRepository
 
     public async Task<IReadOnlyList<Device>> ListAllAsync(CancellationToken cancellationToken = default)
     {
-        var doc = await LoadAsync(cancellationToken);
-        return doc.Devices
-            .OrderBy(d => d.DeviceId, StringComparer.OrdinalIgnoreCase)
-            .Select(ToDomain)
-            .ToList();
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var doc = await LoadAsync(cancellationToken);
+            return doc.Devices
+                .OrderBy(d => d.DeviceId, StringComparer.OrdinalIgnoreCase)
+                .Select(ToDomain)
+                .ToList();
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task<Device?> GetByIdAsync(string deviceId, CancellationToken cancellationToken = default)
     {
-        var doc = await LoadAsync(cancellationToken);
-        var match = doc.Devices.FirstOrDefault(d =>
-            string.Equals(d.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
-        return match is null ? null : ToDomain(match);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var doc = await LoadAsync(cancellationToken);
+            var match = doc.Devices.FirstOrDefault(d =>
+                string.Equals(d.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
+            return match is null ? null : ToDomain(match);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task SaveAsync(Device device, CancellationToken cancellationToken = default)
     {
-        var doc = await LoadAsync(cancellationToken);
-        var model = ToPersistence(device);
-        var idx = doc.Devices.FindIndex(d =>
-            string.Equals(d.DeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase));
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var doc = await LoadAsync(cancellationToken);
+            var model = ToPersistence(device);
+            var idx = doc.Devices.FindIndex(d =>
+                string.Equals(d.DeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase));
 
-        if (idx >= 0)
-            doc.Devices[idx] = model;
-        else
-            doc.Devices.Add(model);
+            if (idx >= 0)
+                doc.Devices[idx] = model;
+            else
+                doc.Devices.Add(model);
 
-        await PersistAsync(doc, cancellationToken);
+            await PersistAsync(doc, cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task<bool> DeleteAsync(string deviceId, CancellationToken cancellationToken = default)
     {
-        var doc = await LoadAsync(cancellationToken);
-        var removed = doc.Devices.RemoveAll(d =>
-            string.Equals(d.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)) > 0;
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var doc = await LoadAsync(cancellationToken);
+            var removed = doc.Devices.RemoveAll(d =>
+                string.Equals(d.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)) > 0;
 
-        if (removed)
-            await PersistAsync(doc, cancellationToken);
+            if (removed)
+                await PersistAsync(doc, cancellationToken);
 
-        return removed;
+            return removed;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     private async Task<DeviceRegistryFile> LoadAsync(CancellationToken cancellationToken)
@@ -87,13 +121,32 @@ public sealed class JsonDeviceRepository : IDeviceRepository
         if (!string.IsNullOrEmpty(dir))
             Directory.CreateDirectory(dir);
 
-        var tempPath = StorageLocation + ".tmp";
-        await using (var stream = File.Create(tempPath))
+        var tempPath = $"{StorageLocation}.{Guid.NewGuid():N}.tmp";
+        try
         {
-            await JsonSerializer.SerializeAsync(stream, doc, JsonOptions, cancellationToken);
-        }
+            await using (var stream = File.Create(tempPath))
+            {
+                await JsonSerializer.SerializeAsync(stream, doc, JsonOptions, cancellationToken);
+            }
 
-        File.Move(tempPath, StorageLocation, overwrite: true);
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tempPath, StorageLocation, overwrite: true);
+                    break;
+                }
+                catch (IOException) when (attempt < 2)
+                {
+                    await Task.Delay(50 * (attempt + 1), cancellationToken);
+                }
+            }
+        }
+        catch
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* best effort */ }
+            throw;
+        }
     }
 
     private static Device ToDomain(DevicePersistenceModel m) =>

@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
@@ -15,6 +16,11 @@ fun ManagedAppsRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
+    LifecycleResumeEffect(Unit) {
+        viewModel.refreshInstalledApps()
+        onPauseOrDispose {}
+    }
+
     ManagedAppsScreen(
         uiState = uiState,
         onLaunchApp = onLaunchApp,
@@ -25,6 +31,7 @@ fun ManagedAppsRoute(
         onApproveIncoming = viewModel::approveIncoming,
         onDenyIncoming = viewModel::denyIncoming,
         onDismissCompleted = viewModel::dismissCompleted,
+        onDismissStalledInstall = viewModel::dismissStalledInstall,
         onMessageShown = viewModel::onMessageShown,
         modifier = modifier
     )

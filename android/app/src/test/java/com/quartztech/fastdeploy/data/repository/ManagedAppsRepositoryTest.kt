@@ -7,12 +7,15 @@ import com.quartztech.fastdeploy.data.source.local.DeployHistoryEntity
 import com.quartztech.fastdeploy.data.source.local.ManagedAppEntity
 import com.quartztech.fastdeploy.data.source.local.ManagedAppLocalDataSource
 import com.quartztech.fastdeploy.data.source.packages.InstalledPackageDataSource
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -87,6 +90,55 @@ class ManagedAppsRepositoryTest {
         assertFalse(repo.isPackageInstalledSync("com.example.bad"))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun managedAppsStream_reEmitsWhenPackageUninstalledExternally() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val local = FakeLocalDataSource()
+        val packages = FakeInstalledPackageDataSource(
+            installed = mutableMapOf(
+                "com.example.demo" to InstalledPackageSnapshot("com.example.demo", "Demo App", "1.0.0", 1)
+            )
+        )
+        val repo = DefaultManagedAppsRepository(local, packages, TestScope(dispatcher), dispatcher)
+
+        val request = IncomingInstallRequest(
+            requestId = "req-uninstall",
+            packageName = "com.example.demo",
+            appLabel = "Demo App",
+            versionName = "1.0.0",
+            versionCode = 1,
+            fileSizeBytes = 1024,
+            sha256 = "c".repeat(64),
+            hostName = "WORKSTATION",
+            timeoutSeconds = 60,
+            requestedAtUtc = "2026-12-29T10:00:00Z"
+        )
+        repo.recordDeployment(request, CompleteInstallPayload(true, "Success", "2026-12-29T10:00:02Z"))
+
+        val emissions = mutableListOf<List<com.quartztech.fastdeploy.data.model.ManagedApp>>()
+        val collectJob = launch(dispatcher) {
+            repo.managedAppsStream.collect { emissions.add(it) }
+        }
+        advanceUntilIdle()
+        assertTrue(emissions.isNotEmpty())
+        assertTrue(emissions.last().single().isCurrentlyInstalled)
+
+        // Simulate external uninstall without touching Room table
+        packages.packages.remove("com.example.demo")
+        // Trigger refresh hook if implemented
+        ManagedAppsRepository::class.java.methods
+            .firstOrNull { it.name == "refreshInstalledStatus" && it.parameterCount == 0 }
+            ?.invoke(repo)
+        advanceUntilIdle()
+
+        assertFalse(
+            "managedAppsStream should re-emit with isCurrentlyInstalled == false after external uninstall",
+            emissions.last().single().isCurrentlyInstalled
+        )
+        collectJob.cancel()
+    }
+
     private class FakeLocalDataSource : ManagedAppLocalDataSource {
         private val apps = MutableStateFlow<List<ManagedAppEntity>>(emptyList())
         private val history = MutableStateFlow<List<DeployHistoryEntity>>(emptyList())
@@ -112,9 +164,10 @@ class ManagedAppsRepositoryTest {
     }
 
     private class FakeInstalledPackageDataSource(
-        private val installed: Map<String, InstalledPackageSnapshot>
+        installed: Map<String, InstalledPackageSnapshot>
     ) : InstalledPackageDataSource {
-        override suspend fun getInstalledPackage(packageName: String): InstalledPackageSnapshot? = installed[packageName]
-        override fun isPackageInstalledSync(packageName: String): Boolean = installed.containsKey(packageName)
+        val packages: MutableMap<String, InstalledPackageSnapshot> = installed.toMutableMap()
+        override suspend fun getInstalledPackage(packageName: String): InstalledPackageSnapshot? = packages[packageName]
+        override fun isPackageInstalledSync(packageName: String): Boolean = packages.containsKey(packageName)
     }
 }

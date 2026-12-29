@@ -6,11 +6,19 @@ import com.quartztech.fastdeploy.data.model.IncomingInstallRequest
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.io.BufferedReader
+import java.io.IOException
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
@@ -98,6 +106,119 @@ class LocalBridgeServerTest {
         assertEquals(ApprovalStatus.CANCELLED, handler.statuses["req-cancel"])
     }
 
+    @Test
+    fun chunkedTransferEncoding_requestAndCompleteBodiesAreParsedCorrectly() {
+        val payload = JSONObject()
+            .put("requestId", "req-chunked")
+            .put("packageName", "com.example.chunked")
+            .put("appLabel", "Chunked App")
+            .put("versionName", "1.2.3")
+            .put("versionCode", 12)
+            .put("fileSizeBytes", 2048)
+            .put("sha256", "0123456789abcdef")
+            .put("hostName", "CHUNK-PC")
+            .put("timeoutSeconds", 45)
+            .put("requestedAtUtc", "2026-12-29T10:00:00Z")
+            .toString()
+
+        val (postCode, postBody) = sendRawChunkedPost("/v1/requests", "secret-nonce-123", payload)
+        assertEquals("Expected 202 Accepted for chunked POST /v1/requests, got $postCode: $postBody", 202, postCode)
+        assertEquals("pending", JSONObject(postBody).getString("status"))
+        assertEquals("com.example.chunked", handler.received["req-chunked"]?.packageName)
+
+        val completeJson = JSONObject()
+            .put("success", true)
+            .put("adbOutput", "Success")
+            .put("installedAtUtc", "2026-12-29T10:00:05Z")
+            .toString()
+        val (completeCode, completeBody) = sendRawChunkedPost("/v1/requests/req-chunked/complete", "secret-nonce-123", completeJson)
+        assertEquals("Expected 200 OK for chunked POST /complete, got $completeCode: $completeBody", 200, completeCode)
+        assertNotNull(handler.completed["req-chunked"])
+        assertTrue(handler.completed["req-chunked"]!!.success)
+    }
+
+    @Test
+    fun start_whenPortAlreadyBound_resetsRunningFlagAndAllowsSubsequentStart() {
+        val occupier = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
+        val occupiedPort = occupier.localPort
+        val contendedServer = LocalBridgeServer(port = occupiedPort, appVersion = "0.0.1", handler = handler)
+
+        try {
+            try {
+                contendedServer.start()
+                fail("Expected IOException when port $occupiedPort is already bound")
+            } catch (_: IOException) {
+                // Expected bind failure
+            }
+
+            assertFalse("isRunning must be reset to false after bind failure", contendedServer.isRunning)
+
+            occupier.close()
+
+            contendedServer.start()
+            assertTrue("Server should start successfully once port is free", contendedServer.isRunning)
+
+            val conn = (URL("http://127.0.0.1:$occupiedPort/health").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3000
+                readTimeout = 3000
+            }
+            assertEquals(200, conn.responseCode)
+            conn.disconnect()
+        } finally {
+            try { occupier.close() } catch (_: Exception) {}
+            contendedServer.stop()
+        }
+    }
+
+    @Test
+    fun cancelEndpoint_unknownRequestId_returns404() {
+        val (code, _) = httpRequest("POST", "/v1/requests/unknown-id/cancel", token = "secret-nonce-123")
+        assertEquals(404, code)
+    }
+
+    private fun sendRawChunkedPost(path: String, token: String, body: String): Pair<Int, String> {
+        val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
+        val splitAt = (bodyBytes.size / 2).coerceAtLeast(1)
+        val chunk1 = bodyBytes.copyOfRange(0, splitAt)
+        val chunk2 = bodyBytes.copyOfRange(splitAt, bodyBytes.size)
+
+        Socket("127.0.0.1", server.boundPort).use { socket ->
+            socket.soTimeout = 3000
+            val out = socket.getOutputStream()
+            val headers = buildString {
+                append("POST $path HTTP/1.1\r\n")
+                append("Host: 127.0.0.1:${server.boundPort}\r\n")
+                append("${LocalBridgeServer.TOKEN_HEADER}: $token\r\n")
+                append("Content-Type: application/json; charset=utf-8\r\n")
+                append("Transfer-Encoding: chunked\r\n")
+                append("Connection: close\r\n")
+                append("\r\n")
+            }
+            out.write(headers.toByteArray(StandardCharsets.US_ASCII))
+            out.write("${chunk1.size.toString(16)}\r\n".toByteArray(StandardCharsets.US_ASCII))
+            out.write(chunk1)
+            out.write("\r\n".toByteArray(StandardCharsets.US_ASCII))
+            if (chunk2.isNotEmpty()) {
+                out.write("${chunk2.size.toString(16)}\r\n".toByteArray(StandardCharsets.US_ASCII))
+                out.write(chunk2)
+                out.write("\r\n".toByteArray(StandardCharsets.US_ASCII))
+            }
+            out.write("0\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+            out.flush()
+
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
+            val statusLine = reader.readLine() ?: return 0 to ""
+            val statusCode = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+            }
+            val respBody = reader.readText()
+            return statusCode to respBody
+        }
+    }
+
     private fun httpRequest(
         method: String,
         path: String,
@@ -124,15 +245,19 @@ class LocalBridgeServerTest {
 
     private class FakeBridgeHandler(private val token: String) : LocalBridgeServer.BridgeRequestHandler {
         val statuses = ConcurrentHashMap<String, ApprovalStatus>()
+        val received = ConcurrentHashMap<String, IncomingInstallRequest>()
         val completed = ConcurrentHashMap<String, CompleteInstallPayload>()
 
         override fun expectedToken(): String = token
         override fun onIncomingRequest(request: IncomingInstallRequest) {
+            received[request.requestId] = request
             statuses[request.requestId] = ApprovalStatus.PENDING
         }
         override fun getRequestStatus(requestId: String): ApprovalStatus? = statuses[requestId]
-        override fun onCancelRequest(requestId: String) {
+        override fun onCancelRequest(requestId: String): Boolean {
+            if (!statuses.containsKey(requestId)) return false
             statuses[requestId] = ApprovalStatus.CANCELLED
+            return true
         }
         override fun onCompleteRequest(requestId: String, payload: CompleteInstallPayload) {
             completed[requestId] = payload

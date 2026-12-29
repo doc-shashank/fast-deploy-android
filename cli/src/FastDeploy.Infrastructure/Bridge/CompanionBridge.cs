@@ -1,5 +1,7 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using FastDeploy.Application.Ports;
@@ -30,7 +32,9 @@ public sealed class CompanionBridge : ICompanionBridge
             requestId,
             cancellationToken);
 
-        if (!launchResult.IsSuccess)
+        if (!launchResult.IsSuccess ||
+            launchResult.CombinedOutput.Contains("Error:", StringComparison.OrdinalIgnoreCase) ||
+            launchResult.CombinedOutput.Contains("Exception", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"Failed to launch Companion App: {launchResult.CombinedOutput}");
 
         var localPort = await _adb.ForwardToDevicePortAsync(adbTarget, CompanionConstants.DeviceBridgePort, cancellationToken);
@@ -102,20 +106,32 @@ public sealed class CompanionBridge : ICompanionBridge
                 request.TimeoutSeconds,
                 request.RequestedAtUtc.ToString("O"));
 
-            using (var postReq = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v1/requests")))
+            var payloadJson = JsonSerializer.Serialize(wirePayload);
+            var handoffMaxWait = timeout < TimeSpan.FromSeconds(4) ? timeout : TimeSpan.FromSeconds(4);
+            var handoffDeadline = DateTimeOffset.UtcNow + handoffMaxWait;
+
+            while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                using var postReq = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v1/requests"));
                 postReq.Headers.Add(CompanionConstants.TokenHeaderName, sessionToken);
-                postReq.Content = JsonContent.Create(wirePayload);
+                postReq.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
 
                 using var postResp = await http.SendAsync(postReq, cancellationToken);
-                if (!postResp.IsSuccessStatusCode)
+                if (postResp.IsSuccessStatusCode)
+                    break;
+
+                if (postResp.StatusCode == HttpStatusCode.Unauthorized && DateTimeOffset.UtcNow < handoffDeadline)
                 {
-                    var body = await postResp.Content.ReadAsStringAsync(cancellationToken);
-                    return new InstallApprovalResult(
-                        ApprovalOutcome.BridgeError,
-                        request.RequestId,
-                        $"Companion rejected request ({(int)postResp.StatusCode}): {body}");
+                    await Task.Delay(150, cancellationToken);
+                    continue;
                 }
+
+                var body = await postResp.Content.ReadAsStringAsync(cancellationToken);
+                return new InstallApprovalResult(
+                    ApprovalOutcome.BridgeError,
+                    request.RequestId,
+                    $"Companion rejected request ({(int)postResp.StatusCode}): {body}");
             }
 
             var deadline = DateTimeOffset.UtcNow + timeout;
@@ -161,7 +177,7 @@ public sealed class CompanionBridge : ICompanionBridge
                 var wire = new WireCompletePayload(notification.Success, notification.AdbOutput, notification.InstalledAtUtc.ToString("O"));
                 using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, $"/v1/requests/{requestId}/complete"));
                 req.Headers.Add(CompanionConstants.TokenHeaderName, sessionToken);
-                req.Content = JsonContent.Create(wire);
+                req.Content = new StringContent(JsonSerializer.Serialize(wire), Encoding.UTF8, "application/json");
                 using var _ = await http.SendAsync(req, cancellationToken);
             }
             catch

@@ -129,5 +129,8 @@ class ManagedAppsViewModelTest {
         override fun dismissCompleted() {
             _active.value = ActiveDeployState.Idle
         }
+        override fun dismissStalledInstall() {
+            _active.value = ActiveDeployState.Idle
+        }
     }
 }

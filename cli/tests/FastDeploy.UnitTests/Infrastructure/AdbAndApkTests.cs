@@ -85,6 +85,138 @@ public sealed class AdbAndApkTests : IDisposable
         Assert.Equal(ErrorType.Validation, missing.Error!.Type);
     }
 
+    [Fact]
+    public async Task LaunchCompanionArgs_IncludesWaitFlag()
+    {
+        var stubPath = Path.Combine(_tempDir, "echo-adb.cmd");
+        await File.WriteAllTextAsync(stubPath, "@echo off\r\necho %*\r\n");
+
+        var gateway = new AdbGateway(stubPath);
+        var result = await gateway.LaunchCompanionForConfirmationAsync(
+            "192.168.1.42:37000",
+            "com.quartztech.fastdeploy/.MainActivity",
+            "tok-123",
+            "req-456");
+
+        Assert.True(result.IsSuccess);
+        var tokens = result.StdOut.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        var startIdx = Array.IndexOf(tokens, "start");
+        Assert.True(startIdx >= 0 && startIdx + 1 < tokens.Length, $"Unexpected argv: '{result.StdOut}'");
+        Assert.Equal("-W", tokens[startIdx + 1]);
+    }
+
+    [Fact]
+    public async Task ApkInspector_MalformedStringPoolWithOversizedCount_ReturnsValidationErrorWithoutThrowing()
+    {
+        var oversizedApkPath = Path.Combine(_tempDir, "oversized-pool.apk");
+        using (var zip = ZipFile.Open(oversizedApkPath, ZipArchiveMode.Create))
+        {
+            var entry = zip.CreateEntry("AndroidManifest.xml");
+            await using var s = entry.Open();
+
+            // Root ResXML (8 bytes) + ResStringPool (64 bytes) declaring stringCount = 50000
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+            bw.Write((ushort)0x0003); // ResXmlType
+            bw.Write((ushort)8);      // rootHeaderSize
+            bw.Write((uint)72);       // rootSize
+
+            bw.Write((ushort)0x0001); // ResStringPoolType
+            bw.Write((ushort)28);     // headerSize
+            bw.Write((uint)64);       // chunkSize
+            bw.Write((uint)50000);    // oversized stringCount
+            bw.Write((uint)0);        // styleCount
+            bw.Write((uint)(1 << 8)); // UTF-8 flag
+            bw.Write((uint)28);       // stringsStart
+            bw.Write((uint)0);        // stylesStart
+            bw.Write(new byte[36]);   // remaining bytes of 64-byte chunk
+
+            await s.WriteAsync(ms.ToArray());
+        }
+
+        var inspector = new ApkInspector();
+        var oversizedRes = await inspector.InspectAsync(oversizedApkPath);
+
+        Assert.False(oversizedRes.IsSuccess);
+        Assert.Equal("Apk.InvalidManifest", oversizedRes.Error!.Code);
+        Assert.Equal(ErrorType.Validation, oversizedRes.Error.Type);
+
+        // Second case: truncated UTF-8 string length bytes at end of string pool chunk
+        var truncatedApkPath = Path.Combine(_tempDir, "truncated-utf8.apk");
+        using (var zip = ZipFile.Open(truncatedApkPath, ZipArchiveMode.Create))
+        {
+            var entry = zip.CreateEntry("AndroidManifest.xml");
+            await using var s = entry.Open();
+
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+            bw.Write((ushort)0x0003); // ResXmlType
+            bw.Write((ushort)8);
+            bw.Write((uint)(8 + 33));
+
+            bw.Write((ushort)0x0001); // ResStringPoolType
+            bw.Write((ushort)28);     // headerSize
+            bw.Write((uint)33);       // chunkSize (only 1 byte after offset table!)
+            bw.Write((uint)1);        // stringCount = 1
+            bw.Write((uint)0);
+            bw.Write((uint)(1 << 8)); // UTF-8 flag
+            bw.Write((uint)32);       // stringsStart = 32
+            bw.Write((uint)0);
+            bw.Write((uint)0);        // offset[0] = 0 -> strPos = 32
+            bw.Write((byte)0x80);     // multi-byte UTF-8 length truncated mid-sequence!
+
+            await s.WriteAsync(ms.ToArray());
+        }
+
+        var truncatedRes = await inspector.InspectAsync(truncatedApkPath);
+        Assert.False(truncatedRes.IsSuccess);
+        Assert.Equal("Apk.InvalidManifest", truncatedRes.Error!.Code);
+        Assert.Equal(ErrorType.Validation, truncatedRes.Error.Type);
+    }
+
+    [Fact]
+    public async Task JsonDeviceRepository_ConcurrentSaves_SucceedWithoutFileCollision()
+    {
+        var path = Path.Combine(_tempDir, "concurrent-devices.json");
+        var repo = new JsonDeviceRepository(path);
+        var now = DateTimeOffset.UtcNow;
+
+        var tasks = Enumerable.Range(0, 16)
+            .Select(i => Task.Run(async () =>
+            {
+                var device = Device.Register($"dev-{i:D2}", $"SER-{i:D2}", $"adb-SER-{i:D2}", $"192.168.1.{10 + i}:5555", "Pixel", now).Value;
+                await repo.SaveAsync(device);
+            }))
+            .ToArray();
+
+        await Task.WhenAll(tasks);
+
+        var reloaded = new JsonDeviceRepository(path);
+        var all = await reloaded.ListAllAsync();
+        Assert.Equal(16, all.Count);
+    }
+
+    [Fact]
+    public void InnoSetupScript_Dotnet10Check_UsesLiteralPhraseFlag()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? issPath = null;
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "installer", "fastdeploy.iss");
+            if (File.Exists(candidate))
+            {
+                issPath = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+
+        Assert.NotNull(issPath);
+        var content = File.ReadAllText(issPath!);
+        Assert.Contains("/L /C:\"Microsoft.NETCore.App 10.\"", content);
+    }
+
     private static byte[] BuildMinimalAxml(string packageName, string versionName, int versionCode, string appLabel)
     {
         var strings = new[] { "manifest", "package", packageName, "versionName", versionName, "versionCode", "application", "label", appLabel };

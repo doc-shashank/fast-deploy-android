@@ -141,7 +141,13 @@ try {
 
     Push-Location (Join-Path $RepoRoot "android")
     try {
-        $gradleArgs = @("--no-daemon")
+        $verMatch = [regex]::Match($Version, '^(\d+)\.(\d+)\.(\d+)')
+        $versionCode = if ($verMatch.Success) {
+            [Math]::Max(1, ([int]$verMatch.Groups[1].Value * 10000) + ([int]$verMatch.Groups[2].Value * 100) + [int]$verMatch.Groups[3].Value)
+        } else {
+            1
+        }
+        $gradleArgs = @("--no-daemon", "-PversionName=$Version", "-PversionCode=$versionCode")
         if (-not $SkipTests) { $gradleArgs += "testDebugUnitTest" }
         $gradleArgs += "assembleRelease"
         & .\gradlew.bat @gradleArgs
