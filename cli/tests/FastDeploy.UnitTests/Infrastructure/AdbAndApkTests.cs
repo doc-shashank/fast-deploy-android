@@ -60,6 +60,30 @@ public sealed class AdbAndApkTests : IDisposable
     }
 
     [Fact]
+    public void ParseDeviceIpAddresses_PrioritizesWifiAndHotspotAndExcludesCellularAndLoopback()
+    {
+        const string ipAddrOut = """
+            1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536
+                inet 127.0.0.1/8 scope host lo
+            12: rmnet_data0: <UP,LOWER_UP> mtu 1500
+                inet 10.123.45.67/30 scope global rmnet_data0
+            15: tun0: <POINTOPOINT,UP,LOWER_UP> mtu 1500
+                inet 10.8.0.2/32 scope global tun0
+            20: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500
+                inet 192.168.50.10/24 brd 192.168.50.255 scope global eth0
+            31: ap0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500
+                inet 192.168.43.1/24 brd 192.168.43.255 scope global ap0
+            32: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500
+                inet 169.254.12.34/16 scope link wlan0
+                inet 192.168.1.42/24 brd 192.168.1.255 scope global wlan0
+            """;
+
+        var ips = AdbGateway.ParseDeviceIpAddresses(ipAddrOut);
+
+        Assert.Equal(["192.168.43.1", "192.168.1.42", "192.168.50.10"], ips);
+    }
+
+    [Fact]
     public async Task JsonDeviceRepository_PersistsAndReloadsDevices()
     {
         var path = Path.Combine(_tempDir, "devices.json");

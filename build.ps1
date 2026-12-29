@@ -16,7 +16,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     if (Test-Path $versionFile) {
         $Version = (Get-Content -Path $versionFile -Raw).Trim()
     } else {
-        $Version = "0.0.3"
+        $Version = "0.0.4"
     }
 }
 $StagingDir = Join-Path $RepoRoot "staging"

@@ -96,6 +96,15 @@ public sealed partial class AdbGateway : IAdbGateway
     public Task<AdbOperationResult> ConnectAsync(string endpoint, CancellationToken cancellationToken = default) =>
         RunAsync(["connect", endpoint], cancellationToken, TimeSpan.FromSeconds(15));
 
+    public Task<AdbOperationResult> EnableTcpIpAsync(string target, int port, CancellationToken cancellationToken = default) =>
+        RunAsync(["-s", target, "tcpip", port.ToString()], cancellationToken, TimeSpan.FromSeconds(15));
+
+    public async Task<IReadOnlyList<string>> GetDeviceIpAddressesAsync(string target, CancellationToken cancellationToken = default)
+    {
+        var res = await RunAsync(["-s", target, "shell", "ip", "-f", "inet", "addr", "show"], cancellationToken, TimeSpan.FromSeconds(10));
+        return res.IsSuccess ? ParseDeviceIpAddresses(res.StdOut) : [];
+    }
+
     public async Task<string?> GetPropAsync(string target, string propertyName, CancellationToken cancellationToken = default)
     {
         var res = await RunAsync(["-s", target, "shell", "getprop", propertyName], cancellationToken, TimeSpan.FromSeconds(10));
@@ -362,6 +371,116 @@ public sealed partial class AdbGateway : IAdbGateway
         }
         return forwards;
     }
+
+    public static IReadOnlyList<string> ParseDeviceIpAddresses(string stdout)
+    {
+        var candidates = new List<(int Priority, string Ip)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? currentInterface = null;
+
+        foreach (var rawLine in stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var ifaceMatch = InterfaceHeaderRegex().Match(rawLine);
+            if (ifaceMatch.Success)
+            {
+                currentInterface = ifaceMatch.Groups[1].Value.Trim();
+            }
+
+            var inetMatch = InetAddressRegex().Match(rawLine);
+            if (!inetMatch.Success)
+                continue;
+
+            var ip = inetMatch.Groups[1].Value.Trim();
+            var iface = currentInterface ?? string.Empty;
+
+            if (!IsUsableDeviceIp(ip) || IsIgnoredInterface(iface))
+                continue;
+
+            if (seen.Add(ip))
+            {
+                candidates.Add((GetInterfacePriority(iface, ip), ip));
+            }
+        }
+
+        return candidates
+            .OrderBy(c => c.Priority)
+            .Select(c => c.Ip)
+            .ToList();
+    }
+
+    private static bool IsUsableDeviceIp(string ip)
+    {
+        if (!System.Net.IPAddress.TryParse(ip, out var parsed) ||
+            parsed.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            return false;
+        }
+
+        var bytes = parsed.GetAddressBytes();
+        // Exclude loopback (127.0.0.0/8), unspecified (0.0.0.0), and link-local (169.254.0.0/16).
+        if (bytes[0] is 0 or 127)
+            return false;
+        if (bytes[0] == 169 && bytes[1] == 254)
+            return false;
+
+        return true;
+    }
+
+    private static bool IsPrivateIpv4(string ip)
+    {
+        if (!System.Net.IPAddress.TryParse(ip, out var parsed) ||
+            parsed.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            return false;
+        }
+
+        var b = parsed.GetAddressBytes();
+        return b[0] == 10 ||
+               (b[0] == 172 && b[1] is >= 16 and <= 31) ||
+               (b[0] == 192 && b[1] == 168);
+    }
+
+    private static bool IsIgnoredInterface(string iface)
+    {
+        if (string.IsNullOrWhiteSpace(iface))
+            return false;
+
+        return iface.Equals("lo", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("rmnet", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("r_rmnet", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("v4-rmnet", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("ccmni", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("wwan", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("pdp", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("clat", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("dummy", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("tun", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("tap", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("ppp", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("sit", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("ip6tnl", StringComparison.OrdinalIgnoreCase) ||
+               iface.StartsWith("epdg", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static int GetInterfacePriority(string iface, string ip)
+    {
+        if (iface.StartsWith("wlan", StringComparison.OrdinalIgnoreCase) ||
+            iface.StartsWith("ap", StringComparison.OrdinalIgnoreCase) ||
+            iface.StartsWith("swlan", StringComparison.OrdinalIgnoreCase) ||
+            iface.StartsWith("softap", StringComparison.OrdinalIgnoreCase) ||
+            iface.StartsWith("p2p", StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+
+        return IsPrivateIpv4(ip) ? 1 : 2;
+    }
+
+    [GeneratedRegex(@"^\s*\d+:\s+([^:@\s]+)")]
+    private static partial Regex InterfaceHeaderRegex();
+
+    [GeneratedRegex(@"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})(?:/\d+)?\b")]
+    private static partial Regex InetAddressRegex();
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRegex();

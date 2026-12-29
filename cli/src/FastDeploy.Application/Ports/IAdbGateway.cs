@@ -39,6 +39,10 @@ public interface IAdbGateway
     Task<IReadOnlyList<MdnsServiceSnapshot>> ListMdnsServicesAsync(CancellationToken cancellationToken = default);
     Task<AdbOperationResult> PairAsync(string endpoint, string pairingCode, CancellationToken cancellationToken = default);
     Task<AdbOperationResult> ConnectAsync(string endpoint, CancellationToken cancellationToken = default);
+    Task<AdbOperationResult> EnableTcpIpAsync(string target, int port, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AdbOperationResult(-1, string.Empty, "EnableTcpIpAsync not implemented."));
+    Task<IReadOnlyList<string>> GetDeviceIpAddressesAsync(string target, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
     Task<string?> GetPropAsync(string target, string propertyName, CancellationToken cancellationToken = default);
     Task<bool> IsPackageInstalledAsync(string target, string packageName, CancellationToken cancellationToken = default);
     Task<AdbOperationResult> InstallApkAsync(string target, string apkPath, bool allowDowngrade, bool grantPermissions, CancellationToken cancellationToken = default);

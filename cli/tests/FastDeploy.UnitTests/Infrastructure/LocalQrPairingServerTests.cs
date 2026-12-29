@@ -26,6 +26,7 @@ public sealed class LocalQrPairingServerTests
 
         var html = await http.GetStringAsync("/");
         Assert.Contains("<svg", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("viewBox=", html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("pixel7", html);
 
         var initialJson = await http.GetStringAsync("/status");

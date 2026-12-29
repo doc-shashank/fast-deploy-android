@@ -39,4 +39,40 @@ internal static class AdbDiscoveryHelpers
         return extracted is not null &&
                string.Equals(extracted, host, StringComparison.OrdinalIgnoreCase);
     }
+
+    public static bool IsUsbTransport(string transportId)
+    {
+        if (string.IsNullOrWhiteSpace(transportId))
+            return false;
+
+        return !transportId.Contains(':') &&
+               !transportId.Contains("._adb-tls-", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static (string Host, int? Port) ParseHostAndOptionalPort(string endpoint)
+    {
+        var trimmed = endpoint.Trim();
+        if (trimmed.StartsWith('['))
+        {
+            var closeBracket = trimmed.IndexOf(']');
+            if (closeBracket > 0)
+            {
+                var hostPart = trimmed[..(closeBracket + 1)];
+                if (closeBracket + 2 < trimmed.Length && trimmed[closeBracket + 1] == ':' &&
+                    int.TryParse(trimmed[(closeBracket + 2)..], out var parsedPort))
+                {
+                    return (hostPart, parsedPort);
+                }
+                return (hostPart, null);
+            }
+        }
+
+        var colon = trimmed.LastIndexOf(':');
+        if (colon > 0 && colon + 1 < trimmed.Length && int.TryParse(trimmed[(colon + 1)..], out var port))
+        {
+            return (trimmed[..colon], port);
+        }
+
+        return (trimmed, null);
+    }
 }

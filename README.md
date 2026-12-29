@@ -44,7 +44,17 @@ fastdeploy device register pixel7 --qr
 - FastDeploy automatically pairs, discovers the active Wireless Debugging port via mDNS, connects, installs the Companion App, and saves `pixel7`.
 - Optional: `--timeout <15-600>` (default `120` seconds), `--force` (overwrite existing alias), `--no-companion`. Note: `--qr` cannot be combined with `--host`, `--pair`, or `--code`.
 
-#### 2. Manual Pairing / Static TCP/IP & Device Management
+#### 2. USB-to-Wireless TCP/IP Setup (Android 8+ & Mobile Hotspot)
+```powershell
+# Plug phone in briefly via USB, connect PC to phone's hotspot (or same Wi-Fi), then run:
+fastdeploy device register pixel7 --tcpip
+
+# Optional custom port or explicit IP override:
+fastdeploy device register pixel7 --tcpip --port 5555 --host 192.168.43.1
+```
+- Automatically enables `adb tcpip` on the USB-connected phone, detects its Wi-Fi or Mobile Hotspot IP address, connects wirelessly, installs the Companion App, and saves `pixel7`. You can unplug USB immediately after registration.
+
+#### 3. Manual Pairing / Static TCP/IP & Device Management
 ```powershell
 # Android 11+ Wireless Debugging with 6-digit pairing code
 fastdeploy device register pixel7 --pair 192.168.1.42:41987 --code 123456
@@ -59,7 +69,7 @@ fastdeploy device list
 fastdeploy device remove pixel7
 ```
 
-#### 3. Deploy, Uninstall, Logcat & Diagnostics
+#### 4. Deploy, Uninstall, Logcat & Diagnostics
 ```powershell
 fastdeploy deploy --device pixel7 --app .\app-debug.apk
 fastdeploy deploy --device pixel7 --app .\app-debug.apk --timeout 90 --allow-downgrade --launch
@@ -112,7 +122,7 @@ FastDeploy is designed to be called directly by AI agents in non-interactive ter
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-This runs all C# test suites (including `NetArchTest.Rules`), runs the Android architectural self-audit and JVM unit tests, compiles the R8-minified Companion APK (`com.quartztech.fastdeploy` v`0.0.3`), publishes the framework-dependent `.NET 10` CLI (`v0.0.3`), and builds `artifacts\fast-deploy-v0.0.3-setup.exe`.
+This runs all C# test suites (including `NetArchTest.Rules`), runs the Android architectural self-audit and JVM unit tests, compiles the R8-minified Companion APK (`com.quartztech.fastdeploy` v`0.0.4`), publishes the framework-dependent `.NET 10` CLI (`v0.0.4`), and builds `artifacts\fast-deploy-v0.0.4-setup.exe`.
 
 ---
 

@@ -21,7 +21,12 @@ public sealed class LocalQrPairingServer : IQrPairingServer
         using var qrData = qrGenerator.CreateQrCode(payload.QrText, QRCodeGenerator.ECCLevel.M);
         using var svgQr = new SvgQRCode(qrData);
 
-        var svgMarkup = svgQr.GetGraphic(8, "#0f172a", "#ffffff", drawQuietZones: true);
+        var svgMarkup = svgQr.GetGraphic(
+            8,
+            "#0f172a",
+            "#ffffff",
+            drawQuietZones: true,
+            sizingMode: SvgQRCode.SizingMode.ViewBoxAttribute);
         var terminalQr = RenderCompactUnicodeQr(qrData);
 
         var session = new LocalQrPairingSession(

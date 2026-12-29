@@ -16,7 +16,9 @@ public sealed record RegisterDeviceCommand(
     bool ForceOverwrite = false,
     bool UseQrPairing = false,
     int QrTimeoutSeconds = 120,
-    Action<Uri, string>? OnQrSessionStarted = null
+    Action<Uri, string>? OnQrSessionStarted = null,
+    bool UseTcpIp = false,
+    int TcpIpPort = 5555
 );
 
 public sealed record DeviceDto(
@@ -52,7 +54,8 @@ public sealed class RegisterDeviceHandler(
 
         if (command.UseQrPairing)
         {
-            if (!string.IsNullOrWhiteSpace(command.Host) ||
+            if (command.UseTcpIp ||
+                !string.IsNullOrWhiteSpace(command.Host) ||
                 !string.IsNullOrWhiteSpace(command.PairEndpoint) ||
                 !string.IsNullOrWhiteSpace(command.PairingCode))
             {
@@ -64,6 +67,25 @@ public sealed class RegisterDeviceHandler(
 
             if (qrPairingServer is null)
                 return DeviceErrors.QrPairingUnavailable();
+        }
+        else if (command.UseTcpIp)
+        {
+            if (!string.IsNullOrWhiteSpace(command.PairEndpoint) ||
+                !string.IsNullOrWhiteSpace(command.PairingCode))
+            {
+                return DeviceErrors.TcpIpConflictingOptions();
+            }
+
+            var effectivePort = command.TcpIpPort;
+            if (!string.IsNullOrWhiteSpace(command.Host))
+            {
+                var (_, hostPort) = AdbDiscoveryHelpers.ParseHostAndOptionalPort(command.Host);
+                if (hostPort.HasValue)
+                    effectivePort = hostPort.Value;
+            }
+
+            if (effectivePort is < 1024 or > 65535)
+                return DeviceErrors.InvalidTcpIpPort(effectivePort);
         }
         else if (!string.IsNullOrWhiteSpace(command.PairEndpoint) && string.IsNullOrWhiteSpace(command.PairingCode))
         {
@@ -147,7 +169,78 @@ public sealed class RegisterDeviceHandler(
             string? mdnsServiceName = null;
             string? resolvedEndpoint = command.Host;
 
-            if (!string.IsNullOrWhiteSpace(command.Host))
+            if (command.UseTcpIp)
+            {
+                IReadOnlyList<AdbDeviceSnapshot> allDevices;
+                try
+                {
+                    allDevices = await adb.ListDevicesAsync(cancellationToken);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return DeployErrors.AdbCommandFailed("devices", ex.Message);
+                }
+
+                var usbDevices = allDevices
+                    .Where(d => string.Equals(d.State, "device", StringComparison.OrdinalIgnoreCase) &&
+                                AdbDiscoveryHelpers.IsUsbTransport(d.TransportId))
+                    .ToList();
+
+                if (usbDevices.Count == 0)
+                    return DeviceErrors.UsbDeviceRequired();
+
+                if (usbDevices.Count > 1)
+                    return DeviceErrors.MultipleUsbDevices();
+
+                var usbSerial = usbDevices[0].TransportId;
+                var effectivePort = command.TcpIpPort;
+                List<string> candidateEndpoints;
+
+                if (!string.IsNullOrWhiteSpace(command.Host))
+                {
+                    var (explicitHost, explicitPort) = AdbDiscoveryHelpers.ParseHostAndOptionalPort(command.Host);
+                    if (explicitPort.HasValue)
+                        effectivePort = explicitPort.Value;
+                    candidateEndpoints = [$"{explicitHost}:{effectivePort}"];
+                }
+                else
+                {
+                    var detectedIps = await adb.GetDeviceIpAddressesAsync(usbSerial, cancellationToken);
+                    if (detectedIps.Count == 0)
+                        return DeviceErrors.TcpIpAddressNotFound();
+
+                    candidateEndpoints = detectedIps.Select(ip => $"{ip}:{effectivePort}").ToList();
+                }
+
+                var tcpIpRes = await adb.EnableTcpIpAsync(usbSerial, effectivePort, cancellationToken);
+                if (!tcpIpRes.IsSuccess)
+                    return DeployErrors.AdbCommandFailed("tcpip", tcpIpRes.CombinedOutput);
+
+                // Give adbd a moment to restart in TCP/IP mode before attempting to connect.
+                await Task.Delay(TimeSpan.FromMilliseconds(1000), timeProvider, cancellationToken);
+
+                const int maxConnectAttempts = 3;
+                for (var attempt = 0; attempt < maxConnectAttempts && target is null; attempt++)
+                {
+                    foreach (var endpoint in candidateEndpoints)
+                    {
+                        var connectRes = await adb.ConnectAsync(endpoint, cancellationToken);
+                        if (AdbDiscoveryHelpers.IsConnectSuccessful(connectRes))
+                        {
+                            target = endpoint;
+                            resolvedEndpoint = endpoint;
+                            break;
+                        }
+                    }
+
+                    if (target is null && attempt + 1 < maxConnectAttempts)
+                        await Task.Delay(TimeSpan.FromMilliseconds(1000), timeProvider, cancellationToken);
+                }
+
+                if (target is null)
+                    return DeviceErrors.Offline(command.DeviceId);
+            }
+            else if (!string.IsNullOrWhiteSpace(command.Host))
             {
                 var connectRes = await adb.ConnectAsync(command.Host, cancellationToken);
                 if (!AdbDiscoveryHelpers.IsConnectSuccessful(connectRes))

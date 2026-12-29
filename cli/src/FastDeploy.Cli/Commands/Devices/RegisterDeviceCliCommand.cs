@@ -16,6 +16,8 @@ public sealed class RegisterDeviceCliCommand : Command
     public Option<bool> ForceOption { get; }
     public Option<bool> QrOption { get; }
     public Option<int> TimeoutOption { get; }
+    public Option<bool> TcpIpOption { get; }
+    public Option<int> PortOption { get; }
 
     public RegisterDeviceCliCommand(GlobalCliOptions globalOptions, IServiceProvider services)
         : base("register", "Register a new Android device for wireless deployment.")
@@ -57,6 +59,15 @@ public sealed class RegisterDeviceCliCommand : Command
             Description = "Seconds to wait for QR pairing scan when using --qr (15-600).",
             DefaultValueFactory = _ => 120
         };
+        TcpIpOption = new Option<bool>("--tcpip")
+        {
+            Description = "Initialize ADB over TCP/IP from a USB-connected device (works over Wi-Fi and Android Mobile Hotspot)."
+        };
+        PortOption = new Option<int>("--port")
+        {
+            Description = "TCP/IP port to enable when using --tcpip (1024-65535).",
+            DefaultValueFactory = _ => 5555
+        };
 
         Arguments.Add(DeviceIdArgument);
         Options.Add(HostOption);
@@ -67,6 +78,8 @@ public sealed class RegisterDeviceCliCommand : Command
         Options.Add(ForceOption);
         Options.Add(QrOption);
         Options.Add(TimeoutOption);
+        Options.Add(TcpIpOption);
+        Options.Add(PortOption);
 
         SetAction(async (parseResult, cancellationToken) =>
         {
@@ -82,7 +95,9 @@ public sealed class RegisterDeviceCliCommand : Command
                     ExplicitCompanionApkPath: parseResult.GetValue(CompanionApkOption),
                     ForceOverwrite: parseResult.GetValue(ForceOption),
                     UseQrPairing: parseResult.GetValue(QrOption),
-                    QrTimeoutSeconds: parseResult.GetValue(TimeoutOption)),
+                    QrTimeoutSeconds: parseResult.GetValue(TimeoutOption),
+                    UseTcpIp: parseResult.GetValue(TcpIpOption),
+                    TcpIpPort: parseResult.GetValue(PortOption)),
                 json: parseResult.GetValue(globalOptions.Json),
                 silent: parseResult.GetValue(globalOptions.Silent),
                 cancellationToken);
