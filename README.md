@@ -33,38 +33,71 @@ FastDeploy is packaged with an **Inno Setup** Windows installer so anyone can in
 
 Global options available on every command: `--json` (machine-readable output), `--silent` (suppress non-essential diagnostics), and `--adb-path <path>`.
 
-### Manage Registered Devices
+### For Humans: Pair & Deploy in Seconds
+
+#### 1. Instant Wireless QR Pairing (Android 11+, Recommended)
 ```powershell
-# Android 11+ Wireless Debugging (pair once, auto-discovers port & installs Companion App)
+fastdeploy device register pixel7 --qr
+```
+- Opens a local web page (`http://127.0.0.1:<port>`) displaying a high-contrast QR code with live pairing status **and** prints a compact QR code in your terminal.
+- On your phone: open **Settings → Developer Options → Wireless Debugging → Pair device with QR code** (or tap **Pair with PC** inside the FastDeploy Companion App to jump straight to Developer Options) and scan.
+- FastDeploy automatically pairs, discovers the active Wireless Debugging port via mDNS, connects, installs the Companion App, and saves `pixel7`.
+- Optional: `--timeout <15-600>` (default `120` seconds), `--force` (overwrite existing alias), `--no-companion`. Note: `--qr` cannot be combined with `--host`, `--pair`, or `--code`.
+
+#### 2. Manual Pairing / Static TCP/IP & Device Management
+```powershell
+# Android 11+ Wireless Debugging with 6-digit pairing code
 fastdeploy device register pixel7 --pair 192.168.1.42:41987 --code 123456
 
 # Connect to an already-paired / static TCP/IP device
 fastdeploy device register pixel7 --host 192.168.1.42:5555
 
 # List registered devices & live reachability
-fastdeploy device list --json
+fastdeploy device list
 
 # Remove a registered device
 fastdeploy device remove pixel7
 ```
 
-### Deploy an APK & Diagnose Environment
+#### 3. Deploy an APK & Diagnose Environment
 ```powershell
-fastdeploy deploy --device pixel7 --app .\app-debug.apk --json
+fastdeploy deploy --device pixel7 --app .\app-debug.apk
 fastdeploy deploy --device pixel7 --app .\app-debug.apk --timeout 90 --allow-downgrade --launch
-fastdeploy doctor --json
+fastdeploy doctor
 ```
 
-### POSIX Exit Codes & Stream Discipline (For Agents & Scripts)
-Primary results are written strictly to `stdout`; all errors are written to `stderr` (as structured JSON with `error.code` when `--json` is passed):
+---
+
+### For AI Coding Agents (Structured CLI Contract)
+
+FastDeploy is designed to be called directly by AI agents in non-interactive terminals:
+
+1. **Always pass `--json`**: Primary results are written strictly to `stdout` as a single JSON object; all errors are written to `stderr` as structured JSON (`{ "error": { "code": "...", "message": "..." }, "exitCode": N }`).
+2. **QR Pairing in `--json` Mode**: Running `fastdeploy device register <id> --qr --timeout 120 --json` opens the local browser QR page for the human to scan while keeping `stdout` completely clean until the final JSON registration payload is emitted.
+3. **Recommended Agent Loop**:
+   ```powershell
+   # 1. Verify ADB and environment readiness
+   fastdeploy doctor --json
+
+   # 2. Discover already-registered devices
+   fastdeploy device list --json
+
+   # 3. If no target device is registered, trigger QR pairing for the human to scan
+   fastdeploy device register pixel7 --qr --timeout 120 --json
+
+   # 4. Deploy APK (human taps "Approve & Install" on the phone)
+   fastdeploy deploy --device pixel7 --app .\app-debug.apk --json
+   ```
+
+#### POSIX Exit Codes
 
 | Code | `ErrorType` | Representative `error.code` Values |
 |---|---|---|
 | `0` | Success | — |
-| `1` | `Failure` / General | `Adb.Unavailable`, `Adb.CommandFailed`, `Bridge.Error` |
-| `2` | `Validation` | `Device.InvalidId`, `Device.PairingCodeRequired`, `Apk.NotFound`, `Apk.InvalidManifest`, `Deploy.InvalidTimeout` |
+| `1` | `Failure` / General | `Adb.Unavailable`, `Adb.CommandFailed`, `Bridge.Error`, `Device.QrPairingUnavailable` |
+| `2` | `Validation` | `Device.InvalidId`, `Device.PairingCodeRequired`, `Device.ConflictingOptions`, `Device.InvalidQrTimeout`, `Apk.NotFound`, `Apk.InvalidManifest`, `Deploy.InvalidTimeout` |
 | `3` | `NotFound` | `Device.NotFound`, `Companion.NotInstalled` |
-| `4` | `Conflict` | `Device.AlreadyRegistered`, `Device.Offline`, `Device.AmbiguousDiscovery`, `Deploy.ApprovalTimeout` |
+| `4` | `Conflict` | `Device.AlreadyRegistered`, `Device.Offline`, `Device.AmbiguousDiscovery`, `Device.QrPairingTimeout`, `Deploy.ApprovalTimeout` |
 | `5` | `Unauthorized` / `Forbidden` | `Deploy.RejectedByUser` |
 
 ---

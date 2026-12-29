@@ -45,7 +45,6 @@ jobs:
           }
 
       - name: Configure Android release signing (optional)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         shell: pwsh
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -53,6 +52,10 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:KEYSTORE_B64)) {
+            Write-Host "No ANDROID_KEYSTORE_BASE64 secret configured; using default signing."
+            exit 0
+          }
           $ksPath = Join-Path $env:RUNNER_TEMP "fastdeploy-release.keystore"
           [IO.File]::WriteAllBytes($ksPath, [Convert]::FromBase64String($env:KEYSTORE_B64))
           "FASTDEPLOY_KEYSTORE_PATH=$ksPath" | Out-File -FilePath $env:GITHUB_ENV -Append

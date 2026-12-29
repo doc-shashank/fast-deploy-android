@@ -104,6 +104,35 @@ public sealed class CleanCliInvocationTests
         Assert.Empty(stderr);
     }
 
+    [Fact]
+    public async Task Register_QrMode_JsonMode_KeepsStdoutPureJson()
+    {
+        var (exitCode, stdout, stderr) = await InvokeAsync(
+            ["device", "register", "pixel7", "--qr", "--json"]);
+
+        Assert.Equal(ExitCodes.Success, exitCode);
+        Assert.Empty(stderr);
+        Assert.DoesNotContain("TERMINAL-QR-ART", stdout);
+        Assert.DoesNotContain("http://127.0.0.1:", stdout);
+
+        using var doc = JsonDocument.Parse(stdout);
+        Assert.Equal("registered", doc.RootElement.GetProperty("status").GetString());
+        Assert.Equal("pixel7", doc.RootElement.GetProperty("device").GetProperty("deviceId").GetString());
+    }
+
+    [Fact]
+    public async Task Register_QrMode_PlainMode_PrintsTerminalQrAndUrl()
+    {
+        var (exitCode, stdout, stderr) = await InvokeAsync(
+            ["device", "register", "pixel7", "--qr"]);
+
+        Assert.Equal(ExitCodes.Success, exitCode);
+        Assert.Empty(stderr);
+        Assert.Contains("TERMINAL-QR-ART", stdout);
+        Assert.Contains("http://127.0.0.1:59999/", stdout);
+        Assert.Contains("Registered device 'pixel7'", stdout);
+    }
+
     private static async Task<(int ExitCode, string StdOut, string StdErr)> InvokeAsync(
         string[] args,
         Device[]? seedDevices = null,
@@ -117,12 +146,14 @@ public sealed class CleanCliInvocationTests
         services.AddApplication();
         services.AddCli();
 
+        var qrServer = new StubQrPairingServer();
         services.AddSingleton<IDeviceRepository>(new InMemoryDeviceRepo(seedDevices ?? []));
-        services.AddSingleton<IAdbGateway>(new StubAdbGateway(adbAvailable));
+        services.AddSingleton<IAdbGateway>(new StubAdbGateway(adbAvailable, () => qrServer.LastServiceName));
         services.AddSingleton<IApkInspector>(new StubApkInspector());
         services.AddSingleton<ICompanionBridge>(new StubBridge(approvalOutcome));
         services.AddSingleton<ICompanionApkLocator>(new StubApkLocator());
         services.AddSingleton<IHostEnvironmentInfo>(new StubHostEnv(cliVersion));
+        services.AddSingleton<IQrPairingServer>(qrServer);
 
         await using var sp = services.BuildServiceProvider();
         var root = CommandTreeBuilder.Build(sp);
@@ -152,15 +183,35 @@ public sealed class CleanCliInvocationTests
         public Task<bool> DeleteAsync(string id, CancellationToken ct = default) => Task.FromResult(_map.Remove(id));
     }
 
-    private sealed class StubAdbGateway(bool adbAvailable = true) : IAdbGateway
+    private sealed class StubAdbGateway(bool adbAvailable = true, Func<string?>? expectedQrService = null) : IAdbGateway
     {
+        private bool _paired;
         public string ExecutablePath => "adb";
         public Task<string?> GetVersionAsync(CancellationToken ct = default) => Task.FromResult<string?>(adbAvailable ? "1.0.41" : null);
         public Task<IReadOnlyList<AdbDeviceSnapshot>> ListDevicesAsync(CancellationToken ct = default) =>
             Task.FromResult<IReadOnlyList<AdbDeviceSnapshot>>([new("192.168.1.42:5555", "device", "Pixel_7", "panther")]);
-        public Task<IReadOnlyList<MdnsServiceSnapshot>> ListMdnsServicesAsync(CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<MdnsServiceSnapshot>>([]);
-        public Task<AdbOperationResult> PairAsync(string e, string c, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "ok", ""));
+        public Task<IReadOnlyList<MdnsServiceSnapshot>> ListMdnsServicesAsync(CancellationToken ct = default)
+        {
+            var svc = expectedQrService?.Invoke();
+            if (svc is not null)
+            {
+                if (!_paired)
+                {
+                    return Task.FromResult<IReadOnlyList<MdnsServiceSnapshot>>(
+                        [new MdnsServiceSnapshot(svc, "_adb-tls-pairing._tcp", "192.168.1.42:41987")]);
+                }
+
+                return Task.FromResult<IReadOnlyList<MdnsServiceSnapshot>>(
+                    [new MdnsServiceSnapshot("adb-SER1", "_adb-tls-connect._tcp", "192.168.1.42:37000")]);
+            }
+
+            return Task.FromResult<IReadOnlyList<MdnsServiceSnapshot>>([]);
+        }
+        public Task<AdbOperationResult> PairAsync(string e, string c, CancellationToken ct = default)
+        {
+            _paired = true;
+            return Task.FromResult(new AdbOperationResult(0, "Successfully paired", ""));
+        }
         public Task<AdbOperationResult> ConnectAsync(string e, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "connected", ""));
         public Task<string?> GetPropAsync(string t, string p, CancellationToken ct = default) => Task.FromResult<string?>("SER1");
         public Task<bool> IsPackageInstalledAsync(string t, string p, CancellationToken ct = default) => Task.FromResult(true);
@@ -198,5 +249,29 @@ public sealed class CleanCliInvocationTests
         public string MachineName => "CLI-TEST-HOST";
         public string RuntimeDescription => ".NET 10.0";
         public string CliVersion => cliVersion;
+    }
+
+    private sealed class StubQrPairingServer : IQrPairingServer
+    {
+        public string? LastServiceName { get; private set; }
+
+        public Task<IQrPairingSession> StartAsync(
+            string deviceId,
+            QrPairingPayload payload,
+            TimeSpan timeout,
+            bool openBrowser,
+            CancellationToken cancellationToken = default)
+        {
+            LastServiceName = payload.ServiceName;
+            return Task.FromResult<IQrPairingSession>(new Session());
+        }
+
+        private sealed class Session : IQrPairingSession
+        {
+            public Uri LocalUrl { get; } = new("http://127.0.0.1:59999/");
+            public string TerminalQr => "TERMINAL-QR-ART";
+            public void UpdateStatus(QrPairingStage stage, string message) { }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 }

@@ -26,6 +26,9 @@ import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -43,7 +46,11 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +70,7 @@ fun ManagedAppsScreen(
     uiState: ManagedAppsUiState,
     onLaunchApp: (String) -> Unit,
     onUninstallApp: (String) -> Unit,
+    onOpenDeveloperOptions: () -> Unit,
     onOpenHistory: (String) -> Unit,
     onCloseHistory: () -> Unit,
     onForgetApp: (String) -> Unit,
@@ -74,6 +82,7 @@ fun ManagedAppsScreen(
     modifier: Modifier = Modifier
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    var showPairWithPcDialog by rememberSaveable { mutableStateOf(false) }
     val currentMessage = uiState.userMessages.firstOrNull()
 
     LaunchedEffect(currentMessage?.id) {
@@ -123,6 +132,13 @@ fun ManagedAppsScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showPairWithPcDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.QrCodeScanner,
+                            contentDescription = "Pair with PC",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     BridgeStatusPill(isListening = uiState.isBridgeListening)
                     Spacer(Modifier.width(12.dp))
                 }
@@ -136,6 +152,7 @@ fun ManagedAppsScreen(
         ) {
             if (uiState.apps.isEmpty()) {
                 EmptyManagedAppsState(
+                    onPairWithPc = { showPairWithPcDialog = true },
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(24.dp)
@@ -195,6 +212,16 @@ fun ManagedAppsScreen(
             packageName = historyPkg,
             entries = uiState.selectedAppHistory,
             onDismiss = onCloseHistory
+        )
+    }
+
+    if (showPairWithPcDialog) {
+        PairWithPcDialog(
+            onOpenDeveloperOptions = {
+                showPairWithPcDialog = false
+                onOpenDeveloperOptions()
+            },
+            onDismiss = { showPairWithPcDialog = false }
         )
     }
 }
@@ -421,7 +448,10 @@ private fun StatusChip(installed: Boolean) {
 }
 
 @Composable
-private fun EmptyManagedAppsState(modifier: Modifier = Modifier) {
+private fun EmptyManagedAppsState(
+    onPairWithPc: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.Center,
@@ -453,6 +483,19 @@ private fun EmptyManagedAppsState(modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(20.dp))
+        FilledTonalButton(
+            onClick = onPairWithPc,
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.QrCodeScanner,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Pair with PC via QR")
+        }
+        Spacer(Modifier.height(16.dp))
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -467,4 +510,58 @@ private fun EmptyManagedAppsState(modifier: Modifier = Modifier) {
             )
         }
     }
+}
+
+@Composable
+private fun PairWithPcDialog(
+    onOpenDeveloperOptions: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.QrCodeScanner,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("Pair with PC via QR") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "1. On your PC, run:",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "fastdeploy device register <id> --qr",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+                Text(
+                    text = "2. Tap Open Developer Options below, open Wireless Debugging -> Pair device with QR code, and scan the QR shown on your PC.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onOpenDeveloperOptions) {
+                Text("Open Developer Options")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
 }

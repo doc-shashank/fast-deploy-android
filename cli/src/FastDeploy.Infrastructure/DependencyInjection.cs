@@ -4,6 +4,7 @@ using FastDeploy.Infrastructure.Apk;
 using FastDeploy.Infrastructure.Bridge;
 using FastDeploy.Infrastructure.Environment;
 using FastDeploy.Infrastructure.Persistence;
+using FastDeploy.Infrastructure.Qr;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace FastDeploy.Infrastructure;
@@ -26,6 +27,7 @@ public static class DependencyInjection
         services.AddSingleton<ICompanionBridge, CompanionBridge>();
         services.AddSingleton<ICompanionApkLocator, CompanionApkLocator>();
         services.AddSingleton<IHostEnvironmentInfo, SystemHostEnvironmentInfo>();
+        services.AddSingleton<IQrPairingServer, LocalQrPairingServer>();
         return services;
     }
 }

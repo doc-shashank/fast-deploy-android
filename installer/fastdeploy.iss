@@ -33,13 +33,35 @@ UninstallDisplayName=FastDeploy CLI {#AppVersion}
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "addtopath"; Description: "Add FastDeploy to PATH so 'fastdeploy' can be invoked from anywhere"; GroupDescription: "Environment:"; Flags: checkedonce
+Name: "addtopath"; Description: "Add FastDeploy to PATH so 'fastdeploy' can be invoked from anywhere"; GroupDescription: "Environment:"
 
 [Files]
 Source: "..\staging\cli\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\staging\companion\fastdeploy-companion.apk"; DestDir: "{app}\companion"; Flags: ignoreversion
 
 [Code]
+const
+  WM_SETTINGCHANGE = $001A;
+  SMTO_ABORTIFHUNG = $0002;
+
+function SendMessageTimeoutW(
+  hWnd: Integer;
+  Msg: Cardinal;
+  wParam: LongInt;
+  lParam: string;
+  fuFlags: Cardinal;
+  uTimeout: Cardinal;
+  var lpdwResult: Cardinal): LongInt;
+  external 'SendMessageTimeoutW@user32.dll stdcall';
+
+procedure BroadcastEnvironmentChange();
+var
+  MsgResult: Cardinal;
+begin
+  MsgResult := 0;
+  SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, 'Environment', SMTO_ABORTIFHUNG, 5000, MsgResult);
+end;
+
 function GetPathRootKey(): Integer;
 begin
   if IsAdminInstallMode then
@@ -57,8 +79,13 @@ begin
 end;
 
 function NormalizePathEntry(const S: string): string;
+var
+  Cleaned: string;
 begin
-  Result := LowerCase(RemoveBackslashUnlessRoot(Trim(S)));
+  Cleaned := Trim(S);
+  if (Length(Cleaned) >= 2) and (Cleaned[1] = '"') and (Cleaned[Length(Cleaned)] = '"') then
+    Cleaned := Copy(Cleaned, 2, Length(Cleaned) - 2);
+  Result := LowerCase(RemoveBackslashUnlessRoot(Trim(Cleaned)));
 end;
 
 function PathContains(const PathValue, Entry: string): Boolean;
@@ -92,20 +119,54 @@ end;
 
 procedure AddAppToPath(const Entry: string);
 var
-  CurrentPath, NewPath: string;
+  CurrentPath, Remaining, Part, Rebuilt, CleanEntry: string;
+  SepPos: Integer;
 begin
+  CleanEntry := RemoveBackslashUnlessRoot(Trim(Entry));
+  if CleanEntry = '' then
+    Exit;
+
   if not RegQueryStringValue(GetPathRootKey(), GetPathSubKey(), 'Path', CurrentPath) then
     CurrentPath := '';
 
-  if PathContains(CurrentPath, Entry) then
+  if PathContains(CurrentPath, CleanEntry) then
+  begin
+    BroadcastEnvironmentChange();
     Exit;
+  end;
 
-  if (Length(CurrentPath) > 0) and (CurrentPath[Length(CurrentPath)] <> ';') then
-    NewPath := CurrentPath + ';' + Entry
+  Remaining := CurrentPath;
+  Rebuilt := '';
+  while Length(Remaining) > 0 do
+  begin
+    SepPos := Pos(';', Remaining);
+    if SepPos > 0 then
+    begin
+      Part := Copy(Remaining, 1, SepPos - 1);
+      Delete(Remaining, 1, SepPos);
+    end
+    else
+    begin
+      Part := Remaining;
+      Remaining := '';
+    end;
+
+    if Trim(Part) <> '' then
+    begin
+      if Rebuilt <> '' then
+        Rebuilt := Rebuilt + ';' + Trim(Part)
+      else
+        Rebuilt := Trim(Part);
+    end;
+  end;
+
+  if Rebuilt <> '' then
+    Rebuilt := Rebuilt + ';' + CleanEntry
   else
-    NewPath := CurrentPath + Entry;
+    Rebuilt := CleanEntry;
 
-  RegWriteExpandStringValue(GetPathRootKey(), GetPathSubKey(), 'Path', NewPath);
+  if RegWriteExpandStringValue(GetPathRootKey(), GetPathSubKey(), 'Path', Rebuilt) then
+    BroadcastEnvironmentChange();
 end;
 
 procedure RemoveAppFromPath(const Entry: string);
@@ -137,13 +198,14 @@ begin
     if (Trim(Part) <> '') and (NormalizePathEntry(Part) <> Target) then
     begin
       if Rebuilt <> '' then
-        Rebuilt := Rebuilt + ';' + Part
+        Rebuilt := Rebuilt + ';' + Trim(Part)
       else
-        Rebuilt := Part;
+        Rebuilt := Trim(Part);
     end;
   end;
 
-  RegWriteExpandStringValue(GetPathRootKey(), GetPathSubKey(), 'Path', Rebuilt);
+  if RegWriteExpandStringValue(GetPathRootKey(), GetPathSubKey(), 'Path', Rebuilt) then
+    BroadcastEnvironmentChange();
 end;
 
 function InitializeSetup(): Boolean;

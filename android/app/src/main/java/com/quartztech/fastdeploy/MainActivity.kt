@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -39,7 +40,8 @@ class MainActivity : ComponentActivity() {
                 ManagedAppsRoute(
                     viewModel = viewModel,
                     onLaunchApp = ::launchManagedApp,
-                    onUninstallApp = ::requestUninstallApp
+                    onUninstallApp = ::requestUninstallApp,
+                    onOpenDeveloperOptions = ::openDeveloperOptions
                 )
             }
         }
@@ -73,6 +75,15 @@ class MainActivity : ComponentActivity() {
             data = Uri.parse("package:$packageName")
         }
         startActivity(uninstallIntent)
+    }
+
+    private fun openDeveloperOptions() {
+        val devSettingsIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        try {
+            startActivity(devSettingsIntent)
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {

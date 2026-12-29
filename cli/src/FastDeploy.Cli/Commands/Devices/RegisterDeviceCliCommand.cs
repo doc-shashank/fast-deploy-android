@@ -14,6 +14,8 @@ public sealed class RegisterDeviceCliCommand : Command
     public Option<bool> NoCompanionOption { get; }
     public Option<string?> CompanionApkOption { get; }
     public Option<bool> ForceOption { get; }
+    public Option<bool> QrOption { get; }
+    public Option<int> TimeoutOption { get; }
 
     public RegisterDeviceCliCommand(GlobalCliOptions globalOptions, IServiceProvider services)
         : base("register", "Register a new Android device for wireless deployment.")
@@ -46,6 +48,15 @@ public sealed class RegisterDeviceCliCommand : Command
         {
             Description = "Overwrite an existing device registration with the same Device ID."
         };
+        QrOption = new Option<bool>("--qr")
+        {
+            Description = "Pair and register an Android 11+ device via Wireless Debugging QR code (opens local QR page + terminal QR)."
+        };
+        TimeoutOption = new Option<int>("--timeout")
+        {
+            Description = "Seconds to wait for QR pairing scan when using --qr (15-600).",
+            DefaultValueFactory = _ => 120
+        };
 
         Arguments.Add(DeviceIdArgument);
         Options.Add(HostOption);
@@ -54,6 +65,8 @@ public sealed class RegisterDeviceCliCommand : Command
         Options.Add(NoCompanionOption);
         Options.Add(CompanionApkOption);
         Options.Add(ForceOption);
+        Options.Add(QrOption);
+        Options.Add(TimeoutOption);
 
         SetAction(async (parseResult, cancellationToken) =>
         {
@@ -67,7 +80,9 @@ public sealed class RegisterDeviceCliCommand : Command
                     PairingCode: parseResult.GetValue(CodeOption),
                     SkipCompanionInstall: parseResult.GetValue(NoCompanionOption),
                     ExplicitCompanionApkPath: parseResult.GetValue(CompanionApkOption),
-                    ForceOverwrite: parseResult.GetValue(ForceOption)),
+                    ForceOverwrite: parseResult.GetValue(ForceOption),
+                    UseQrPairing: parseResult.GetValue(QrOption),
+                    QrTimeoutSeconds: parseResult.GetValue(TimeoutOption)),
                 json: parseResult.GetValue(globalOptions.Json),
                 silent: parseResult.GetValue(globalOptions.Silent),
                 cancellationToken);
@@ -84,7 +99,22 @@ public sealed class RegisterDeviceCliCommand : Command
             bool silent,
             CancellationToken cancellationToken)
         {
-            var result = await useCaseHandler.HandleAsync(command, cancellationToken);
+            var effectiveCommand = command.UseQrPairing && !json && !silent
+                ? command with
+                {
+                    OnQrSessionStarted = (localUrl, terminalQr) =>
+                    {
+                        renderer.Console.Out.WriteLine();
+                        renderer.Console.Out.WriteLine(terminalQr);
+                        renderer.Console.Out.WriteLine();
+                        renderer.Console.Out.WriteLine($"QR pairing page: {localUrl}");
+                        renderer.Console.Out.WriteLine("Scan on Android: Settings -> Developer Options -> Wireless Debugging -> Pair device with QR code");
+                        renderer.Console.Out.WriteLine($"Waiting up to {command.QrTimeoutSeconds}s for scan...");
+                    }
+                }
+                : command;
+
+            var result = await useCaseHandler.HandleAsync(effectiveCommand, cancellationToken);
             if (!result.IsSuccess)
                 return renderer.WriteFailure(result, json, silent);
 

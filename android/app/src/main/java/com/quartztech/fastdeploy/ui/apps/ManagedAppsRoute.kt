@@ -11,6 +11,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 fun ManagedAppsRoute(
     onLaunchApp: (String) -> Unit,
     onUninstallApp: (String) -> Unit,
+    onOpenDeveloperOptions: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: ManagedAppsViewModel = hiltViewModel()
 ) {
@@ -25,6 +26,7 @@ fun ManagedAppsRoute(
         uiState = uiState,
         onLaunchApp = onLaunchApp,
         onUninstallApp = onUninstallApp,
+        onOpenDeveloperOptions = onOpenDeveloperOptions,
         onOpenHistory = viewModel::openHistory,
         onCloseHistory = viewModel::closeHistory,
         onForgetApp = viewModel::forgetApp,
