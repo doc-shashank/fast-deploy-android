@@ -13,7 +13,7 @@ public static class CommandTreeBuilder
     public static RootCommand Build(IServiceProvider services)
     {
         var globalOptions = new GlobalCliOptions();
-        var version = services.GetService<IHostEnvironmentInfo>()?.CliVersion ?? "0.0.1";
+        var version = services.GetService<IHostEnvironmentInfo>()?.CliVersion ?? "0.0.2";
         var root = new RootCommand(
             $"FastDeploy CLI (v{version}) — Agent-friendly wireless Android APK deployment with on-device approval.");
 

@@ -108,7 +108,7 @@ FastDeploy is designed to be called directly by AI agents in non-interactive ter
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-This runs all C# test suites (including `NetArchTest.Rules`), runs the Android architectural self-audit and JVM unit tests, compiles the R8-minified Companion APK (`com.quartztech.fastdeploy` v`0.0.1`), publishes the framework-dependent `.NET 10` CLI (`v0.0.1`), and builds `artifacts\FastDeploySetup-0.0.1.exe`.
+This runs all C# test suites (including `NetArchTest.Rules`), runs the Android architectural self-audit and JVM unit tests, compiles the R8-minified Companion APK (`com.quartztech.fastdeploy` v`0.0.2`), publishes the framework-dependent `.NET 10` CLI (`v0.0.2`), and builds `artifacts\FastDeploySetup-0.0.2.exe`.
 
 ---
 

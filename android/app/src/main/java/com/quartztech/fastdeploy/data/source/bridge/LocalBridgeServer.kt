@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal class LocalBridgeServer(
     private val port: Int = DEFAULT_PORT,
-    private val appVersion: String = "0.0.1",
+    private val appVersion: String = "0.0.2",
     private val handler: BridgeRequestHandler
 ) {
     interface BridgeRequestHandler {

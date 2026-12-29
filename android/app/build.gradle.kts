@@ -11,8 +11,8 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        val propVersionName = (findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.0.1"
-        val propVersionCode = (findProperty("versionCode") as? String)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val propVersionName = (findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "0.0.2"
+        val propVersionCode = (findProperty("versionCode") as? String)?.toIntOrNull()?.coerceAtLeast(1) ?: 2
 
         applicationId = "com.quartztech.fastdeploy"
         minSdk = 26
