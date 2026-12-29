@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    Builds and tests FastDeploy CLI (.NET 10), Android Companion App (Kotlin Compose),
-    and packages the Windows Inno Setup installer.
+    Builds, tests, audits architecture compliance, and packages FastDeploy CLI (.NET 10),
+    Android Companion App (Kotlin Compose + Hilt + R8), and the Inno Setup Windows installer.
 #>
 param(
     [string]$Version = "0.0.1",
@@ -56,17 +56,57 @@ function Resolve-InnoSetupCompiler {
     return $null
 }
 
+function Invoke-AndroidArchitectureSelfAudit {
+    Write-Host "    Running Android Architecture Section 10 self-audit..." -ForegroundColor Cyan
+    $mainSrc = Join-Path $RepoRoot "android\app\src\main\java"
+    $ktFiles = Get-ChildItem -Path $mainSrc -Recurse -Filter "*.kt"
+    $violations = @()
+
+    foreach ($file in $ktFiles) {
+        $rel = $file.FullName.Substring($mainSrc.Length + 1)
+        $lines = Get-Content -Path $file.FullName
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
+            $lineNum = $i + 1
+
+            if ($line -match '\bGlobalScope\b') {
+                $violations += "${rel}:${lineNum} [DATA-05/ANTI-06] GlobalScope usage"
+            }
+            if (($rel -notmatch '(^|\\)di\\') -and ($line -match 'Dispatchers\.(IO|Default)')) {
+                $violations += "${rel}:${lineNum} [DATA-04/ANTI-06] Hardcoded Dispatcher outside di/"
+            }
+            if ($line -match '(?<!private\s)val\s+\w+.*MutableStateFlow') {
+                $violations += "${rel}:${lineNum} [ARCH-05/ANTI-03] Public MutableStateFlow"
+            }
+            if (($file.Name -like "*ViewModel.kt") -and ($line -match '(Channel<|MutableSharedFlow<)')) {
+                $violations += "${rel}:${lineNum} [UI-07/ANTI-04] One-shot ViewModel event channel"
+            }
+            if (($file.Name -like "*ViewModel.kt" -or $rel -match '(^|\\)data\\repository\\') -and ($line -match 'import\s+android\.(content\.Context|view\.View)')) {
+                $violations += "${rel}:${lineNum} [UI-03/ANTI-02] Context/View import in ViewModel or Repository"
+            }
+            if ($line -match '\.collectAsState\(') {
+                $violations += "${rel}:${lineNum} [UI-06/ANTI-05] Non-lifecycle-aware collectAsState()"
+            }
+        }
+    }
+
+    if ($violations.Count -gt 0) {
+        throw "Android Architecture Self-Audit FAILED:`n" + ($violations -join "`n")
+    }
+    Write-Host "    Android Architecture Self-Audit PASSED (0 violations across $($ktFiles.Count) Kotlin files)." -ForegroundColor Green
+}
+
 Write-Host "==> FastDeploy Build (v$Version)" -ForegroundColor Cyan
 
 # Clean staging
 if (Test-Path $StagingDir) { Remove-Item -Recurse -Force $StagingDir }
 New-Item -ItemType Directory -Force -Path $StagingCli, $StagingCompanion, $ArtifactsDir | Out-Null
 
-# 1. C# CLI test & framework-dependent publish
-Write-Host "`n[1/4] Building & publishing C# CLI..." -ForegroundColor Yellow
+# 1. C# Clean CLI test (Unit, CLI, Architecture) & framework-dependent publish
+Write-Host "`n[1/4] Building & testing C# Clean CLI (Domain/Application/Infrastructure/Cli)..." -ForegroundColor Yellow
 if (-not $SkipTests) {
     dotnet test (Join-Path $RepoRoot "cli\FastDeploy.sln") --configuration Release
-    if ($LASTEXITCODE -ne 0) { throw "CLI unit tests failed." }
+    if ($LASTEXITCODE -ne 0) { throw "CLI test suites failed." }
 }
 
 dotnet publish (Join-Path $RepoRoot "cli\src\FastDeploy.Cli\FastDeploy.Cli.csproj") `
@@ -77,8 +117,10 @@ dotnet publish (Join-Path $RepoRoot "cli\src\FastDeploy.Cli\FastDeploy.Cli.cspro
     --output $StagingCli
 if ($LASTEXITCODE -ne 0) { throw "CLI publish failed." }
 
-# 2. Android Companion App test & APK build
-Write-Host "`n[2/4] Building Android Companion App (com.quartztech.fastdeploy)..." -ForegroundColor Yellow
+# 2. Android Companion App audit, unit tests & R8 release APK build
+Write-Host "`n[2/4] Auditing & building Android Companion App (com.quartztech.fastdeploy)..." -ForegroundColor Yellow
+Invoke-AndroidArchitectureSelfAudit
+
 $jdk21 = Resolve-Jdk21
 $androidSdk = Resolve-AndroidSdk
 if (-not $androidSdk) { throw "Android SDK not found. Set ANDROID_HOME." }
@@ -94,7 +136,7 @@ try {
 
     Push-Location (Join-Path $RepoRoot "android")
     try {
-        $gradleArgs = @()
+        $gradleArgs = @("--no-daemon")
         if (-not $SkipTests) { $gradleArgs += "testDebugUnitTest" }
         $gradleArgs += "assembleRelease"
         & .\gradlew.bat @gradleArgs

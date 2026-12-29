@@ -31,6 +31,8 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
 
       - name: Determine release version
         id: version
@@ -42,7 +44,7 @@ jobs:
             "value=0.0.1" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           }
 
-      - name: Build, test, and package installer
+      - name: Build, test, audit, and package installer
         shell: pwsh
         run: |
           .\build.ps1 -Version "${{ steps.version.outputs.value }}"

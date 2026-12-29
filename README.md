@@ -13,13 +13,10 @@ FastDeploy is packaged with an **Inno Setup** Windows installer so anyone can in
 
 ---
 
-## Features
+## Architecture Overview
 
-- **Agent-First Minimal CLI (`v0.0.1`):** Non-interactive commands, deterministic `--json` output, configurable `--timeout`, and semantic exit codes (`0`–`7`).
-- **Wireless ADB + mDNS Auto-Discovery:** Supports Android 11+ Wireless Debugging pairing (`adb pair`), automatic port resolution via `adb mdns services`, and legacy static `ip:port` (`adb tcpip 5555`).
-- **Zero-Exposure Approval Bridge:** Communicates strictly over `adb forward` to `127.0.0.1:47832` authenticated with a per-deploy random 32-byte token—no always-on background service and no open LAN ports.
-- **Sleek Jetpack Compose Companion App (`v0.0.1`):** Material 3 dark-first UI showing all FastDeploy-managed apps with live install status, Launch, Uninstall, and per-app deploy audit history.
-- **Inno Setup Windows Installer:** Framework-dependent `.NET 10` CLI + bundled Companion APK, automatically added to `PATH`.
+- **C# Clean CLI (`cli/`):** Strict 4-layer Clean Architecture (`FastDeploy.Domain` [zero deps] → `FastDeploy.Application` [use-case handlers & ports] → `FastDeploy.Infrastructure` [ADB/JSON/APK/Bridge adapters] → `FastDeploy.Cli` [`.NET Generic Host` + `System.CommandLine 2.0.0`]), verified by `FastDeploy.UnitTests`, in-memory `FastDeploy.CliTests`, and `NetArchTest.Rules` in `FastDeploy.ArchitectureTests`.
+- **Android Companion App (`android/`):** Follows Android's Guide to App Architecture with **Hilt DI**, injected `@IoDispatcher`/`@DefaultDispatcher`/`@ApplicationScope`, single-responsibility `internal` DataSources, pure-Kotlin boundary models, SSOT Repositories, a unified `ManagedAppsUiState` with `SharingStarted.WhileSubscribed(5_000)`, `ManagedAppsRoute` + stateless `ManagedAppsScreen` split, R8 minification/shrinking, JVM unit tests, and automated architectural self-audit checks in `build.ps1`.
 
 ---
 
@@ -34,39 +31,41 @@ FastDeploy is packaged with an **Inno Setup** Windows installer so anyone can in
 
 ## CLI Quick Reference
 
-### Register a Device
+Global options available on every command: `--json` (machine-readable output), `--silent` (suppress non-essential diagnostics), and `--adb-path <path>`.
+
+### Manage Registered Devices
 ```powershell
 # Android 11+ Wireless Debugging (pair once, auto-discovers port & installs Companion App)
-fastdeploy register pixel7 --pair 192.168.1.42:41987 --code 123456
+fastdeploy device register pixel7 --pair 192.168.1.42:41987 --code 123456
 
 # Connect to an already-paired / static TCP/IP device
-fastdeploy register pixel7 --host 192.168.1.42:5555
+fastdeploy device register pixel7 --host 192.168.1.42:5555
+
+# List registered devices & live reachability
+fastdeploy device list --json
+
+# Remove a registered device
+fastdeploy device remove pixel7
 ```
 
-### Deploy an APK
+### Deploy an APK & Diagnose Environment
 ```powershell
 fastdeploy deploy --device pixel7 --app .\app-debug.apk --json
 fastdeploy deploy --device pixel7 --app .\app-debug.apk --timeout 90 --allow-downgrade --launch
-```
-
-### List, Remove, and Diagnose
-```powershell
-fastdeploy list --json
-fastdeploy remove pixel7
 fastdeploy doctor --json
 ```
 
-### Semantic Exit Codes (For Agents & Scripts)
-| Code | Meaning |
-|---|---|
-| `0` | Success |
-| `1` | Unexpected error |
-| `2` | Installation denied by user on device |
-| `3` | Approval request timed out |
-| `4` | Device not registered or unreachable |
-| `5` | `adb` missing or ADB command failed |
-| `6` | Invalid arguments or missing/corrupt APK |
-| `7` | FastDeploy Companion App not installed on device |
+### POSIX Exit Codes & Stream Discipline (For Agents & Scripts)
+Primary results are written strictly to `stdout`; all errors are written to `stderr` (as structured JSON with `error.code` when `--json` is passed):
+
+| Code | `ErrorType` | Representative `error.code` Values |
+|---|---|---|
+| `0` | Success | — |
+| `1` | `Failure` / General | `Adb.Unavailable`, `Adb.CommandFailed`, `Bridge.Error` |
+| `2` | `Validation` | `Device.InvalidId`, `Device.PairingCodeRequired`, `Apk.NotFound`, `Apk.InvalidManifest`, `Deploy.InvalidTimeout` |
+| `3` | `NotFound` | `Device.NotFound`, `Companion.NotInstalled` |
+| `4` | `Conflict` | `Device.AlreadyRegistered`, `Device.Offline`, `Device.AmbiguousDiscovery`, `Deploy.ApprovalTimeout` |
+| `5` | `Unauthorized` / `Forbidden` | `Deploy.RejectedByUser` |
 
 ---
 
@@ -76,7 +75,7 @@ fastdeploy doctor --json
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-This runs all C# and Android unit tests, compiles the Companion APK (`com.quartztech.fastdeploy` v`0.0.1`), publishes the framework-dependent `.NET 10` CLI (`v0.0.1`), and compiles the Inno Setup installer into `artifacts\FastDeploySetup-0.0.1.exe`.
+This runs all C# test suites (including `NetArchTest.Rules`), runs the Android architectural self-audit and JVM unit tests, compiles the R8-minified Companion APK (`com.quartztech.fastdeploy` v`0.0.1`), publishes the framework-dependent `.NET 10` CLI (`v0.0.1`), and builds `artifacts\FastDeploySetup-0.0.1.exe`.
 
 ---
 

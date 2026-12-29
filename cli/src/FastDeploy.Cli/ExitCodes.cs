@@ -1,16 +1,14 @@
 namespace FastDeploy.Cli;
 
 /// <summary>
-/// Semantic process exit codes designed for deterministic parsing by AI agents and scripts.
+/// Standard POSIX exit codes mapped strictly from Domain.ErrorType.
 /// </summary>
 public static class ExitCodes
 {
     public const int Success = 0;
-    public const int UnexpectedError = 1;
-    public const int RejectedByUser = 2;
-    public const int ApprovalTimeout = 3;
-    public const int DeviceUnavailable = 4;
-    public const int AdbError = 5;
-    public const int InvalidInput = 6;
-    public const int CompanionMissing = 7;
+    public const int GeneralError = 1;
+    public const int ValidationError = 2;
+    public const int NotFound = 3;
+    public const int Conflict = 4;
+    public const int Unauthorized = 5;
 }

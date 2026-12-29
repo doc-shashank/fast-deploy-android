@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
+    <PackageReference Include="NetArchTest.Rules" Version="1.3.2" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.0.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\FastDeploy.Domain\FastDeploy.Domain.csproj" />
+    <ProjectReference Include="..\..\src\FastDeploy.Application\FastDeploy.Application.csproj" />
+    <ProjectReference Include="..\..\src\FastDeploy.Infrastructure\FastDeploy.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\FastDeploy.Cli\FastDeploy.Cli.csproj" />
+  </ItemGroup>
+
+</Project>

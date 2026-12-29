@@ -1,0 +1,170 @@
+using System.CommandLine;
+using FastDeploy.Application;
+using FastDeploy.Application.Ports;
+using FastDeploy.Cli;
+using FastDeploy.Cli.Abstractions;
+using FastDeploy.Cli.Commands;
+using FastDeploy.Domain;
+using FastDeploy.Domain.Deployments;
+using FastDeploy.Domain.Devices;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace FastDeploy.CliTests;
+
+public sealed class CleanCliInvocationTests
+{
+    [Fact]
+    public async Task NoArgs_DisplaysHelpToStdoutAndReturnsZero()
+    {
+        var (exitCode, stdout, stderr) = await InvokeAsync([]);
+
+        Assert.Equal(ExitCodes.Success, exitCode);
+        Assert.Contains("device", stdout);
+        Assert.Contains("deploy", stdout);
+        Assert.Empty(stderr);
+    }
+
+    [Fact]
+    public async Task DeviceList_JsonMode_WritesStructuredJsonToStdoutOnly()
+    {
+        var device = Device.Register("pixel7", "SER1", "adb-SER1", "192.168.1.42:5555", "Pixel 7", DateTimeOffset.UtcNow).Value;
+        var (exitCode, stdout, stderr) = await InvokeAsync(["device", "list", "--json"], seedDevices: [device]);
+
+        Assert.Equal(ExitCodes.Success, exitCode);
+        Assert.Contains("\"deviceId\": \"pixel7\"", stdout);
+        Assert.Empty(stderr);
+    }
+
+    [Fact]
+    public async Task DeviceRemove_MissingDevice_ReturnsExitCode3AndWritesToStderrOnly()
+    {
+        var (exitCode, stdout, stderr) = await InvokeAsync(["device", "remove", "ghost", "--json"]);
+
+        Assert.Equal(ExitCodes.NotFound, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("Device.NotFound", stderr);
+    }
+
+    [Fact]
+    public async Task Deploy_DeniedByUser_ReturnsExitCode5AndWritesErrorToStderr()
+    {
+        var device = Device.Register("pixel7", "SER1", "adb-SER1", "192.168.1.42:5555", "Pixel 7", DateTimeOffset.UtcNow).Value;
+        var (exitCode, stdout, stderr) = await InvokeAsync(
+            ["deploy", "--device", "pixel7", "--app", "sample.apk", "--json"],
+            seedDevices: [device],
+            approvalOutcome: ApprovalOutcome.Denied);
+
+        Assert.Equal(ExitCodes.Unauthorized, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("Deploy.RejectedByUser", stderr);
+    }
+
+    [Fact]
+    public async Task Deploy_SilentFlag_SuppressesPlainOutputOnSuccess()
+    {
+        var device = Device.Register("pixel7", "SER1", "adb-SER1", "192.168.1.42:5555", "Pixel 7", DateTimeOffset.UtcNow).Value;
+        var (exitCode, stdout, stderr) = await InvokeAsync(
+            ["deploy", "--device", "pixel7", "--app", "sample.apk", "--silent"],
+            seedDevices: [device],
+            approvalOutcome: ApprovalOutcome.Approved);
+
+        Assert.Equal(ExitCodes.Success, exitCode);
+        Assert.Empty(stdout);
+        Assert.Empty(stderr);
+    }
+
+    private static async Task<(int ExitCode, string StdOut, string StdErr)> InvokeAsync(
+        string[] args,
+        Device[]? seedDevices = null,
+        ApprovalOutcome approvalOutcome = ApprovalOutcome.Approved)
+    {
+        var console = new FakeCliConsole();
+        var services = new ServiceCollection();
+        services.AddSingleton<ICliConsole>(console);
+        services.AddApplication();
+        services.AddCli();
+
+        services.AddSingleton<IDeviceRepository>(new InMemoryDeviceRepo(seedDevices ?? []));
+        services.AddSingleton<IAdbGateway>(new StubAdbGateway());
+        services.AddSingleton<IApkInspector>(new StubApkInspector());
+        services.AddSingleton<ICompanionBridge>(new StubBridge(approvalOutcome));
+        services.AddSingleton<ICompanionApkLocator>(new StubApkLocator());
+        services.AddSingleton<IHostEnvironmentInfo>(new StubHostEnv());
+
+        await using var sp = services.BuildServiceProvider();
+        var root = CommandTreeBuilder.Build(sp);
+        var config = new InvocationConfiguration { Output = console.Out, Error = console.Error };
+        var code = await root.Parse(args).InvokeAsync(config);
+
+        return (code, console.OutText, console.ErrorText);
+    }
+
+    private sealed class FakeCliConsole : ICliConsole
+    {
+        private readonly StringWriter _out = new();
+        private readonly StringWriter _err = new();
+        public TextWriter Out => _out;
+        public TextWriter Error => _err;
+        public string OutText => _out.ToString();
+        public string ErrorText => _err.ToString();
+    }
+
+    private sealed class InMemoryDeviceRepo(params Device[] seed) : IDeviceRepository
+    {
+        private readonly Dictionary<string, Device> _map = seed.ToDictionary(d => d.DeviceId, StringComparer.OrdinalIgnoreCase);
+        public string StorageLocation => "memory://devices.json";
+        public Task<IReadOnlyList<Device>> ListAllAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<Device>>(_map.Values.ToList());
+        public Task<Device?> GetByIdAsync(string id, CancellationToken ct = default) => Task.FromResult(_map.GetValueOrDefault(id));
+        public Task SaveAsync(Device device, CancellationToken ct = default) { _map[device.DeviceId] = device; return Task.CompletedTask; }
+        public Task<bool> DeleteAsync(string id, CancellationToken ct = default) => Task.FromResult(_map.Remove(id));
+    }
+
+    private sealed class StubAdbGateway : IAdbGateway
+    {
+        public string ExecutablePath => "adb";
+        public Task<string?> GetVersionAsync(CancellationToken ct = default) => Task.FromResult<string?>("1.0.41");
+        public Task<IReadOnlyList<AdbDeviceSnapshot>> ListDevicesAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<AdbDeviceSnapshot>>([new("192.168.1.42:5555", "device", "Pixel_7", "panther")]);
+        public Task<IReadOnlyList<MdnsServiceSnapshot>> ListMdnsServicesAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<MdnsServiceSnapshot>>([]);
+        public Task<AdbOperationResult> PairAsync(string e, string c, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "ok", ""));
+        public Task<AdbOperationResult> ConnectAsync(string e, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "connected", ""));
+        public Task<string?> GetPropAsync(string t, string p, CancellationToken ct = default) => Task.FromResult<string?>("SER1");
+        public Task<bool> IsPackageInstalledAsync(string t, string p, CancellationToken ct = default) => Task.FromResult(true);
+        public Task<AdbOperationResult> InstallApkAsync(string t, string a, bool d, bool g, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "Success", ""));
+        public Task<int> ForwardToDevicePortAsync(string t, int p, CancellationToken ct = default) => Task.FromResult(55000);
+        public Task RemoveForwardAsync(string t, int p, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<AdbOperationResult> LaunchCompanionForConfirmationAsync(string t, string a, string s, string r, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "Starting", ""));
+        public Task<AdbOperationResult> LaunchAppAsync(string t, string p, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "ok", ""));
+    }
+
+    private sealed class StubApkInspector : IApkInspector
+    {
+        public Task<Result<ApkArtifact>> InspectAsync(string apkPath, CancellationToken ct = default) =>
+            Task.FromResult(ApkArtifact.Create(apkPath, "com.example.app", "Demo", "1.0.0", 1, 2048, new string('b', 64)));
+    }
+
+    private sealed class StubBridge(ApprovalOutcome outcome) : ICompanionBridge
+    {
+        public Task<ICompanionBridgeSession> OpenSessionAsync(string adbTarget, CancellationToken ct = default) =>
+            Task.FromResult<ICompanionBridgeSession>(new Session(outcome));
+
+        private sealed class Session(ApprovalOutcome outcome) : ICompanionBridgeSession
+        {
+            public string RequestId => "req-test";
+            public Task<InstallApprovalResult> RequestAndAwaitApprovalAsync(InstallApprovalRequest r, TimeSpan t, CancellationToken ct = default) =>
+                Task.FromResult(new InstallApprovalResult(outcome, RequestId));
+            public Task ReportCompletionAsync(InstallCompletionNotification n, CancellationToken ct = default) => Task.CompletedTask;
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class StubApkLocator : ICompanionApkLocator { public string? ResolveApkPath(string? p = null) => null; }
+    private sealed class StubHostEnv : IHostEnvironmentInfo
+    {
+        public string MachineName => "CLI-TEST-HOST";
+        public string RuntimeDescription => ".NET 10.0";
+        public string CliVersion => "0.0.1";
+    }
+}

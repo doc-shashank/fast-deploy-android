@@ -12,16 +12,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
-import com.quartztech.fastdeploy.ui.MainViewModel
-import com.quartztech.fastdeploy.ui.ManagedAppsScreen
+import com.quartztech.fastdeploy.ui.apps.ManagedAppsRoute
+import com.quartztech.fastdeploy.ui.apps.ManagedAppsViewModel
 import com.quartztech.fastdeploy.ui.theme.FastDeployTheme
+import dagger.hilt.android.AndroidEntryPoint
 
+@AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: MainViewModel by viewModels {
-        val app = application as FastDeployApp
-        MainViewModel.Factory(app.repository, app.bridgeCoordinator)
-    }
+    private val viewModel: ManagedAppsViewModel by viewModels()
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -35,7 +34,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             FastDeployTheme {
-                ManagedAppsScreen(
+                ManagedAppsRoute(
                     viewModel = viewModel,
                     onLaunchApp = ::launchManagedApp,
                     onUninstallApp = ::requestUninstallApp
@@ -55,7 +54,7 @@ class MainActivity : ComponentActivity() {
         val action = intent.getStringExtra(EXTRA_ACTION)
         val token = intent.getStringExtra(EXTRA_TOKEN)
         if (action == ACTION_CONFIRM_INSTALL && !token.isNullOrBlank()) {
-            (application as FastDeployApp).bridgeCoordinator.activateSession(token)
+            viewModel.activateBridgeSession(token)
         }
     }
 
