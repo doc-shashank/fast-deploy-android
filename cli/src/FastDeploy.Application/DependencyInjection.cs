@@ -15,7 +15,9 @@ public static class DependencyInjection
         services.AddScoped<ListDevicesHandler>();
         services.AddScoped<RemoveDeviceHandler>();
         services.AddScoped<DeployAppHandler>();
+        services.AddScoped<UninstallAppHandler>();
         services.AddScoped<GetDoctorReportHandler>();
+        services.AddScoped<GetLogcatHandler>();
         return services;
     }
 }

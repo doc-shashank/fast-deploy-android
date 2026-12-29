@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,11 +79,14 @@ fun ManagedAppsScreen(
     onDenyIncoming: (String) -> Unit,
     onDismissCompleted: () -> Unit,
     onDismissStalledInstall: () -> Unit,
+    onRequireUninstallApprovalChange: (Boolean) -> Unit = {},
+    onRequireLogcatApprovalChange: (Boolean) -> Unit = {},
     onMessageShown: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var showPairWithPcDialog by rememberSaveable { mutableStateOf(false) }
+    var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     val currentMessage = uiState.userMessages.firstOrNull()
 
     LaunchedEffect(currentMessage?.id) {
@@ -137,6 +141,13 @@ fun ManagedAppsScreen(
                             imageVector = Icons.Outlined.QrCodeScanner,
                             contentDescription = "Pair with PC",
                             tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(onClick = { showSettingsSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Settings",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     BridgeStatusPill(isListening = uiState.isBridgeListening)
@@ -222,6 +233,15 @@ fun ManagedAppsScreen(
                 onOpenDeveloperOptions()
             },
             onDismiss = { showPairWithPcDialog = false }
+        )
+    }
+
+    if (showSettingsSheet) {
+        SettingsSheet(
+            settings = uiState.settings,
+            onRequireUninstallApprovalChange = onRequireUninstallApprovalChange,
+            onRequireLogcatApprovalChange = onRequireLogcatApprovalChange,
+            onDismiss = { showSettingsSheet = false }
         )
     }
 }

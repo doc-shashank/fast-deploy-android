@@ -133,6 +133,51 @@ public sealed class CleanCliInvocationTests
         Assert.Contains("Registered device 'pixel7'", stdout);
     }
 
+    [Fact]
+    public async Task Uninstall_JsonMode_ReturnsStructuredSuccess()
+    {
+        var device = Device.Register("pixel7", "SER1", "adb-SER1", "192.168.1.42:5555", "Pixel 7", DateTimeOffset.UtcNow).Value;
+        var (exitCode, stdout, stderr) = await InvokeAsync(
+            ["uninstall", "--device", "pixel7", "--package", "com.example.app", "--keep-data", "--json"],
+            seedDevices: [device],
+            approvalOutcome: ApprovalOutcome.Approved);
+
+        Assert.Equal(ExitCodes.Success, exitCode);
+        Assert.Empty(stderr);
+        using var doc = JsonDocument.Parse(stdout);
+        Assert.Equal("uninstalled", doc.RootElement.GetProperty("status").GetString());
+        Assert.Equal("com.example.app", doc.RootElement.GetProperty("packageName").GetString());
+        Assert.True(doc.RootElement.GetProperty("keepData").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Uninstall_SelfPackage_ReturnsExitCode2()
+    {
+        var device = Device.Register("pixel7", "SER1", "adb-SER1", "192.168.1.42:5555", "Pixel 7", DateTimeOffset.UtcNow).Value;
+        var (exitCode, stdout, stderr) = await InvokeAsync(
+            ["uninstall", "--device", "pixel7", "--package", CompanionConstants.PackageId, "--json"],
+            seedDevices: [device]);
+
+        Assert.Equal(ExitCodes.ValidationError, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("Uninstall.SelfForbidden", stderr);
+    }
+
+    [Fact]
+    public async Task Logcat_JsonMode_DefaultsToBoundedSnapshot()
+    {
+        var device = Device.Register("pixel7", "SER1", "adb-SER1", "192.168.1.42:5555", "Pixel 7", DateTimeOffset.UtcNow).Value;
+        var (exitCode, stdout, stderr) = await InvokeAsync(
+            ["logcat", "--device", "pixel7", "--package", "com.example.app", "--json"],
+            seedDevices: [device]);
+
+        Assert.Equal(ExitCodes.Success, exitCode);
+        Assert.Empty(stderr);
+        using var doc = JsonDocument.Parse(stdout);
+        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+        Assert.Equal(2, doc.RootElement.GetProperty("lineCount").GetInt32());
+    }
+
     private static async Task<(int ExitCode, string StdOut, string StdErr)> InvokeAsync(
         string[] args,
         Device[]? seedDevices = null,
@@ -216,6 +261,11 @@ public sealed class CleanCliInvocationTests
         public Task<string?> GetPropAsync(string t, string p, CancellationToken ct = default) => Task.FromResult<string?>("SER1");
         public Task<bool> IsPackageInstalledAsync(string t, string p, CancellationToken ct = default) => Task.FromResult(true);
         public Task<AdbOperationResult> InstallApkAsync(string t, string a, bool d, bool g, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "Success", ""));
+        public Task<AdbOperationResult> UninstallPackageAsync(string t, string p, bool k, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "Success", ""));
+        public Task<int?> GetProcessIdAsync(string t, string p, CancellationToken ct = default) => Task.FromResult<int?>(9001);
+        public Task<AdbOperationResult> ClearLogcatAsync(string t, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "", ""));
+        public Task<AdbOperationResult> GetLogcatSnapshotAsync(string t, LogcatAdbFilter f, int m, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "log-1\nlog-2\n", ""));
+        public Task<int> StreamLogcatAsync(string t, LogcatAdbFilter f, Action<string> onLine, CancellationToken ct = default) { onLine("live-1"); return Task.FromResult(0); }
         public Task<int> ForwardToDevicePortAsync(string t, int p, CancellationToken ct = default) => Task.FromResult(55000);
         public Task RemoveForwardAsync(string t, int p, CancellationToken ct = default) => Task.CompletedTask;
         public Task<AdbOperationResult> LaunchCompanionForConfirmationAsync(string t, string a, string s, string r, CancellationToken ct = default) => Task.FromResult(new AdbOperationResult(0, "Starting", ""));
@@ -238,6 +288,10 @@ public sealed class CleanCliInvocationTests
             public string RequestId => "req-test";
             public Task<InstallApprovalResult> RequestAndAwaitApprovalAsync(InstallApprovalRequest r, TimeSpan t, CancellationToken ct = default) =>
                 Task.FromResult(new InstallApprovalResult(outcome, RequestId));
+            public Task<InstallApprovalResult> RequestAndAwaitUninstallApprovalAsync(UninstallApprovalRequest r, TimeSpan t, CancellationToken ct = default) =>
+                Task.FromResult(new InstallApprovalResult(outcome, RequestId));
+            public Task<InstallApprovalResult> RequestAndAwaitLogcatApprovalAsync(LogcatApprovalRequest r, TimeSpan t, CancellationToken ct = default) =>
+                Task.FromResult(new InstallApprovalResult(outcome, RequestId, AutoApproved: outcome == ApprovalOutcome.Approved));
             public Task ReportCompletionAsync(InstallCompletionNotification n, CancellationToken ct = default) => Task.CompletedTask;
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }

@@ -127,6 +127,127 @@ public sealed partial class AdbGateway : IAdbGateway
         return RunAsync(args, cancellationToken, TimeSpan.FromMinutes(3));
     }
 
+    public Task<AdbOperationResult> UninstallPackageAsync(
+        string target,
+        string packageName,
+        bool keepData,
+        CancellationToken cancellationToken = default)
+    {
+        var args = new List<string> { "-s", target, "uninstall" };
+        if (keepData) args.Add("-k");
+        args.Add(packageName);
+        return RunAsync(args, cancellationToken, TimeSpan.FromMinutes(1));
+    }
+
+    public async Task<int?> GetProcessIdAsync(
+        string target,
+        string packageName,
+        CancellationToken cancellationToken = default)
+    {
+        var res = await RunAsync(["-s", target, "shell", "pidof", "-s", packageName], cancellationToken, TimeSpan.FromSeconds(5));
+        if (!res.IsSuccess) return null;
+        return int.TryParse(res.StdOut.Trim(), out var pid) && pid > 0 ? pid : null;
+    }
+
+    public Task<AdbOperationResult> ClearLogcatAsync(
+        string target,
+        CancellationToken cancellationToken = default) =>
+        RunAsync(["-s", target, "logcat", "-c"], cancellationToken, TimeSpan.FromSeconds(10));
+
+    public Task<AdbOperationResult> GetLogcatSnapshotAsync(
+        string target,
+        LogcatAdbFilter filter,
+        int maxLines,
+        CancellationToken cancellationToken = default)
+    {
+        var args = BuildLogcatArgs(target, filter, dump: true, maxLines: maxLines);
+        return RunAsync(args, cancellationToken, TimeSpan.FromSeconds(30));
+    }
+
+    public async Task<int> StreamLogcatAsync(
+        string target,
+        LogcatAdbFilter filter,
+        Action<string> onLine,
+        CancellationToken cancellationToken = default)
+    {
+        var args = BuildLogcatArgs(target, filter, dump: false, maxLines: null);
+        var psi = new ProcessStartInfo
+        {
+            FileName = ExecutablePath,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+
+        foreach (var arg in args)
+            psi.ArgumentList.Add(arg);
+
+        using var process = new Process { StartInfo = psi };
+        if (!process.Start())
+            return -1;
+
+        var drainErrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var line = await process.StandardOutput.ReadLineAsync(cancellationToken);
+                if (line is null)
+                    break;
+                onLine(line);
+            }
+
+            await process.WaitForExitAsync(cancellationToken);
+            return process.ExitCode;
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
+            return 0;
+        }
+        finally
+        {
+            try { await drainErrTask; } catch { /* best effort */ }
+        }
+    }
+
+    internal static List<string> BuildLogcatArgs(string target, LogcatAdbFilter filter, bool dump, int? maxLines)
+    {
+        var args = new List<string> { "-s", target, "logcat", "-v", "time" };
+        if (dump)
+        {
+            args.Add("-d");
+            if (maxLines.HasValue)
+            {
+                args.Add("-t");
+                args.Add(maxLines.Value.ToString());
+            }
+        }
+        if (filter.Pid.HasValue)
+        {
+            args.Add($"--pid={filter.Pid.Value}");
+        }
+
+        var level = string.IsNullOrWhiteSpace(filter.MinLevel) ? "V" : filter.MinLevel.Trim().ToUpperInvariant();
+        if (filter.Tags is { Count: > 0 })
+        {
+            foreach (var tag in filter.Tags)
+            {
+                args.Add($"{tag}:{level}");
+            }
+            args.Add("*:S");
+        }
+        else if (!string.IsNullOrWhiteSpace(filter.MinLevel))
+        {
+            args.Add($"*:{level}");
+        }
+
+        return args;
+    }
+
     public async Task<IReadOnlyList<AdbForwardSnapshot>> ListForwardsAsync(string target, CancellationToken cancellationToken = default)
     {
         var res = await RunAsync(["-s", target, "forward", "--list"], cancellationToken, TimeSpan.FromSeconds(5));

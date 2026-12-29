@@ -30,8 +30,11 @@ interface ManagedAppsRepository {
     val managedAppsStream: Flow<List<ManagedApp>>
     fun observeHistory(packageName: String): Flow<List<DeployHistoryEntry>>
     fun isPackageInstalledSync(packageName: String): Boolean
+    fun isManagedAppSync(packageName: String): Boolean = false
+    fun getInstalledAppLabelSync(packageName: String): String? = null
     fun refreshInstalledStatus() {}
     suspend fun recordDeployment(request: IncomingInstallRequest, completion: CompleteInstallPayload)
+    suspend fun recordUninstall(request: IncomingInstallRequest, completion: CompleteInstallPayload) {}
     suspend fun removeRecord(packageName: String)
 }
 
@@ -44,11 +47,14 @@ internal class DefaultManagedAppsRepository @Inject constructor(
 
     private val writeMutex = Mutex()
     private val refreshTick = MutableStateFlow(0L)
+    @Volatile
+    private var managedPackageNames: Set<String> = emptySet()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override val managedAppsStream: Flow<List<ManagedApp>> = localDataSource
         .observeAllApps()
         .flatMapLatest { entities ->
+            managedPackageNames = entities.mapTo(HashSet()) { it.packageName }
             merge(
                 installedPackageDataSource.observePackageChanges(),
                 refreshTick.map { Unit }
@@ -97,6 +103,38 @@ internal class DefaultManagedAppsRepository @Inject constructor(
 
     override fun isPackageInstalledSync(packageName: String): Boolean =
         installedPackageDataSource.isPackageInstalledSync(packageName)
+
+    override fun isManagedAppSync(packageName: String): Boolean =
+        managedPackageNames.contains(packageName)
+
+    override fun getInstalledAppLabelSync(packageName: String): String? =
+        installedPackageDataSource.getInstalledAppLabelSync(packageName)
+
+    override suspend fun recordUninstall(
+        request: IncomingInstallRequest,
+        completion: CompleteInstallPayload
+    ) {
+        externalScope.async(ioDispatcher) {
+            writeMutex.withLock {
+                val existing = localDataSource.getApp(request.packageName)
+                if (existing != null) {
+                    localDataSource.insertHistory(
+                        DeployHistoryEntity(
+                            packageName = request.packageName,
+                            versionName = existing.versionName,
+                            versionCode = existing.versionCode,
+                            sha256 = existing.sha256,
+                            hostName = request.hostName,
+                            timestampEpochMs = System.currentTimeMillis(),
+                            outcome = if (completion.success) "uninstalled" else "uninstall_failed",
+                            adbOutput = completion.adbOutput
+                        )
+                    )
+                }
+            }
+            refreshInstalledStatus()
+        }.await()
+    }
 
     override suspend fun recordDeployment(
         request: IncomingInstallRequest,

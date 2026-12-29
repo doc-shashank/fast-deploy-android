@@ -24,7 +24,27 @@ public sealed record InstallApprovalRequest(
 public sealed record InstallApprovalResult(
     ApprovalOutcome Outcome,
     string RequestId,
-    string? ErrorMessage = null
+    string? ErrorMessage = null,
+    bool AutoApproved = false
+);
+
+public sealed record UninstallApprovalRequest(
+    string RequestId,
+    string PackageName,
+    bool KeepData,
+    string HostName,
+    int TimeoutSeconds,
+    DateTimeOffset RequestedAtUtc
+);
+
+public sealed record LogcatApprovalRequest(
+    string RequestId,
+    string? PackageName,
+    string FilterSummary,
+    bool Follow,
+    string HostName,
+    int TimeoutSeconds,
+    DateTimeOffset RequestedAtUtc
 );
 
 public sealed record InstallCompletionNotification(
@@ -40,6 +60,16 @@ public interface ICompanionBridgeSession : IAsyncDisposable
         InstallApprovalRequest request,
         TimeSpan timeout,
         CancellationToken cancellationToken = default);
+    Task<InstallApprovalResult> RequestAndAwaitUninstallApprovalAsync(
+        UninstallApprovalRequest request,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new InstallApprovalResult(ApprovalOutcome.BridgeError, request.RequestId, "Uninstall approval not implemented."));
+    Task<InstallApprovalResult> RequestAndAwaitLogcatApprovalAsync(
+        LogcatApprovalRequest request,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new InstallApprovalResult(ApprovalOutcome.BridgeError, request.RequestId, "Logcat approval not implemented."));
     Task ReportCompletionAsync(
         InstallCompletionNotification notification,
         CancellationToken cancellationToken = default);

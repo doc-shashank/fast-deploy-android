@@ -1,6 +1,7 @@
 package com.quartztech.fastdeploy.data.source.bridge
 
 import com.quartztech.fastdeploy.data.model.ApprovalStatus
+import com.quartztech.fastdeploy.data.model.BridgeRequestAction
 import com.quartztech.fastdeploy.data.model.CompleteInstallPayload
 import com.quartztech.fastdeploy.data.model.IncomingInstallRequest
 import org.json.JSONObject
@@ -177,6 +178,40 @@ class LocalBridgeServerTest {
         assertEquals(404, code)
     }
 
+    @Test
+    fun uninstallAndLogcatActions_whenAutoApproved_return200Immediately() {
+        handler.nextStatus = ApprovalStatus.APPROVED
+
+        val uninstallPayload = JSONObject()
+            .put("action", "uninstall")
+            .put("requestId", "req-uninst-1")
+            .put("packageName", "com.example.old")
+            .put("keepData", true)
+            .put("hostName", "DEV-PC")
+            .toString()
+
+        val (uCode, uBody) = httpRequest("POST", "/v1/requests", token = "secret-nonce-123", body = uninstallPayload)
+        assertEquals(200, uCode)
+        assertEquals("approved", JSONObject(uBody).getString("status"))
+        assertEquals(BridgeRequestAction.UNINSTALL, handler.received["req-uninst-1"]?.action)
+        assertTrue(handler.received["req-uninst-1"]?.keepData == true)
+
+        val logcatPayload = JSONObject()
+            .put("action", "logcat")
+            .put("requestId", "req-log-1")
+            .put("packageName", "")
+            .put("filterSummary", "level:W+ | mode:snapshot(50)")
+            .put("follow", false)
+            .put("hostName", "DEV-PC")
+            .toString()
+
+        val (lCode, lBody) = httpRequest("POST", "/v1/requests", token = "secret-nonce-123", body = logcatPayload)
+        assertEquals(200, lCode)
+        assertEquals("approved", JSONObject(lBody).getString("status"))
+        assertEquals(BridgeRequestAction.LOGCAT, handler.received["req-log-1"]?.action)
+        assertEquals("level:W+ | mode:snapshot(50)", handler.received["req-log-1"]?.filterSummary)
+    }
+
     private fun sendRawChunkedPost(path: String, token: String, body: String): Pair<Int, String> {
         val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
         val splitAt = (bodyBytes.size / 2).coerceAtLeast(1)
@@ -247,11 +282,13 @@ class LocalBridgeServerTest {
         val statuses = ConcurrentHashMap<String, ApprovalStatus>()
         val received = ConcurrentHashMap<String, IncomingInstallRequest>()
         val completed = ConcurrentHashMap<String, CompleteInstallPayload>()
+        var nextStatus: ApprovalStatus = ApprovalStatus.PENDING
 
         override fun expectedToken(): String = token
-        override fun onIncomingRequest(request: IncomingInstallRequest) {
+        override fun onIncomingRequest(request: IncomingInstallRequest): ApprovalStatus {
             received[request.requestId] = request
-            statuses[request.requestId] = ApprovalStatus.PENDING
+            statuses[request.requestId] = nextStatus
+            return nextStatus
         }
         override fun getRequestStatus(requestId: String): ApprovalStatus? = statuses[requestId]
         override fun onCancelRequest(requestId: String): Boolean {

@@ -21,6 +21,7 @@ import javax.inject.Inject
 internal interface InstalledPackageDataSource {
     suspend fun getInstalledPackage(packageName: String): InstalledPackageSnapshot?
     fun isPackageInstalledSync(packageName: String): Boolean
+    fun getInstalledAppLabelSync(packageName: String): String? = null
     fun observePackageChanges(): Flow<Unit> = emptyFlow()
 }
 
@@ -66,6 +67,21 @@ internal class AndroidInstalledPackageDataSource @Inject constructor(
             true
         } catch (_: PackageManager.NameNotFoundException) {
             false
+        }
+    }
+
+    override fun getInstalledAppLabelSync(packageName: String): String? {
+        return try {
+            val pm = context.packageManager
+            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(packageName, 0)
+            }
+            pm.getApplicationLabel(appInfo)?.toString()
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
         }
     }
 

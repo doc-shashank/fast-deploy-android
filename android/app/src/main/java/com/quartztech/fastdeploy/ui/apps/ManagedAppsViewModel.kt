@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.quartztech.fastdeploy.data.repository.DeployBridgeRepository
 import com.quartztech.fastdeploy.data.repository.ManagedAppsRepository
+import com.quartztech.fastdeploy.data.repository.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +22,8 @@ import javax.inject.Inject
 @HiltViewModel
 class ManagedAppsViewModel @Inject constructor(
     private val managedAppsRepository: ManagedAppsRepository,
-    private val deployBridgeRepository: DeployBridgeRepository
+    private val deployBridgeRepository: DeployBridgeRepository,
+    private val settingsRepository: SettingsRepository
 ) : ViewModel() {
 
     private val _selectedHistoryPackage = MutableStateFlow<String?>(null)
@@ -37,18 +39,26 @@ class ManagedAppsViewModel @Inject constructor(
         selectedAppHistoryFlow
     ) { pkg, history -> pkg to history }
 
-    val uiState: StateFlow<ManagedAppsUiState> = combine(
-        managedAppsRepository.managedAppsStream,
+    private val bridgeStateFlow = combine(
         deployBridgeRepository.activeState,
         deployBridgeRepository.isListening,
+        settingsRepository.settingsStream
+    ) { activeDeploy, isListening, settings ->
+        Triple(activeDeploy, isListening, settings)
+    }
+
+    val uiState: StateFlow<ManagedAppsUiState> = combine(
+        managedAppsRepository.managedAppsStream,
+        bridgeStateFlow,
         historyPairFlow,
         _userMessages
-    ) { apps, activeDeploy, isListening, historyPair, messages ->
+    ) { apps, bridgeTriple, historyPair, messages ->
         ManagedAppsUiState(
             isLoading = false,
             apps = apps,
-            activeDeployState = activeDeploy,
-            isBridgeListening = isListening,
+            activeDeployState = bridgeTriple.first,
+            isBridgeListening = bridgeTriple.second,
+            settings = bridgeTriple.third,
             selectedHistoryPackage = historyPair.first,
             selectedAppHistory = historyPair.second,
             userMessages = messages
@@ -78,6 +88,14 @@ class ManagedAppsViewModel @Inject constructor(
 
     fun dismissStalledInstall() {
         deployBridgeRepository.dismissStalledInstall()
+    }
+
+    fun setRequireUninstallApproval(required: Boolean) {
+        settingsRepository.setRequireUninstallApproval(required)
+    }
+
+    fun setRequireLogcatApproval(required: Boolean) {
+        settingsRepository.setRequireLogcatApproval(required)
     }
 
     fun refreshInstalledApps() {

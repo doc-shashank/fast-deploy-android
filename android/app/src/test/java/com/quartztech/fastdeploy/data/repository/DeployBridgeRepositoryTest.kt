@@ -1,7 +1,9 @@
 package com.quartztech.fastdeploy.data.repository
 
 import com.quartztech.fastdeploy.data.model.ActiveDeployState
+import com.quartztech.fastdeploy.data.model.AppSettings
 import com.quartztech.fastdeploy.data.model.ApprovalStatus
+import com.quartztech.fastdeploy.data.model.BridgeRequestAction
 import com.quartztech.fastdeploy.data.model.CompleteInstallPayload
 import com.quartztech.fastdeploy.data.model.DeployHistoryEntry
 import com.quartztech.fastdeploy.data.model.IncomingInstallRequest
@@ -10,6 +12,7 @@ import com.quartztech.fastdeploy.data.source.bridge.LocalBridgeServer
 import com.quartztech.fastdeploy.data.source.notifications.InstallNotificationDataSource
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -51,6 +54,7 @@ class DeployBridgeRepositoryTest {
         val externalScope = TestScope(dispatcher)
         val repo = DefaultDeployBridgeRepository(
             managedAppsRepository = FakeManagedAppsRepository(),
+            settingsRepository = FakeSettingsRepository(),
             notifications = FakeNotificationDataSource(),
             externalScope = externalScope,
             ioDispatcher = dispatcher
@@ -84,6 +88,7 @@ class DeployBridgeRepositoryTest {
         val externalScope = TestScope(dispatcher)
         val repo = DefaultDeployBridgeRepository(
             managedAppsRepository = FakeManagedAppsRepository(),
+            settingsRepository = FakeSettingsRepository(),
             notifications = FakeNotificationDataSource(),
             externalScope = externalScope,
             ioDispatcher = dispatcher
@@ -121,6 +126,7 @@ class DeployBridgeRepositoryTest {
         val externalScope = TestScope(dispatcher)
         val repo = DefaultDeployBridgeRepository(
             managedAppsRepository = FakeManagedAppsRepository(),
+            settingsRepository = FakeSettingsRepository(),
             notifications = FakeNotificationDataSource(),
             externalScope = externalScope,
             ioDispatcher = dispatcher
@@ -150,6 +156,7 @@ class DeployBridgeRepositoryTest {
         val externalScope = TestScope(dispatcher)
         val repo = DefaultDeployBridgeRepository(
             managedAppsRepository = FakeManagedAppsRepository(),
+            settingsRepository = FakeSettingsRepository(),
             notifications = FakeNotificationDataSource(),
             externalScope = externalScope,
             ioDispatcher = dispatcher
@@ -195,6 +202,7 @@ class DeployBridgeRepositoryTest {
         val externalScope = TestScope(dispatcher)
         val repo = DefaultDeployBridgeRepository(
             managedAppsRepository = FakeManagedAppsRepository(),
+            settingsRepository = FakeSettingsRepository(),
             notifications = FakeNotificationDataSource(),
             externalScope = externalScope,
             ioDispatcher = dispatcher
@@ -220,6 +228,65 @@ class DeployBridgeRepositoryTest {
             assertTrue("Statuses map should be bounded (<= 32), but found ${statusesMap.size}", statusesMap.size <= 32)
         } finally {
             stopInternalServer(repo)
+        }
+    }
+
+    @Test
+    fun uninstallAndLogcatApproval_respectAndroidSettings() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val externalScope = TestScope(dispatcher)
+        val settingsRepo = FakeSettingsRepository()
+        val repo = DefaultDeployBridgeRepository(
+            managedAppsRepository = FakeManagedAppsRepository(),
+            settingsRepository = settingsRepo,
+            notifications = FakeNotificationDataSource(),
+            externalScope = externalScope,
+            ioDispatcher = dispatcher
+        )
+        try {
+            repo.activateSession("tok-settings")
+            externalScope.runCurrent()
+
+            // Default: uninstall requires approval (ON), logcat does not (OFF)
+            val uninstPrompt = sampleRequest("u-1").copy(action = BridgeRequestAction.UNINSTALL)
+            assertEquals(ApprovalStatus.PENDING, repo.onIncomingRequest(uninstPrompt))
+            val awaiting = repo.activeState.value as ActiveDeployState.AwaitingConfirmation
+            assertFalse("Unmanaged package should be flagged isManagedApp=false", awaiting.isManagedApp)
+            repo.deny("u-1")
+
+            val logcatAuto = sampleRequest("l-1").copy(action = BridgeRequestAction.LOGCAT)
+            assertEquals(ApprovalStatus.APPROVED, repo.onIncomingRequest(logcatAuto))
+            assertEquals(ActiveDeployState.Idle, repo.activeState.value)
+
+            // Flip both settings
+            settingsRepo.setRequireUninstallApproval(false)
+            settingsRepo.setRequireLogcatApproval(true)
+
+            val uninstAuto = sampleRequest("u-2").copy(action = BridgeRequestAction.UNINSTALL)
+            assertEquals(ApprovalStatus.APPROVED, repo.onIncomingRequest(uninstAuto))
+            assertEquals(ActiveDeployState.Idle, repo.activeState.value)
+
+            val logcatPrompt = sampleRequest("l-2").copy(action = BridgeRequestAction.LOGCAT)
+            assertEquals(ApprovalStatus.PENDING, repo.onIncomingRequest(logcatPrompt))
+            assertTrue(repo.activeState.value is ActiveDeployState.AwaitingConfirmation)
+            repo.approve("l-2")
+            assertEquals(ActiveDeployState.Idle, repo.activeState.value)
+        } finally {
+            stopInternalServer(repo)
+        }
+    }
+
+    private class FakeSettingsRepository(
+        initial: AppSettings = AppSettings()
+    ) : SettingsRepository {
+        private val flow = MutableStateFlow(initial)
+        override val settingsStream: Flow<AppSettings> = flow
+        override fun getSettingsSync(): AppSettings = flow.value
+        override fun setRequireUninstallApproval(required: Boolean) {
+            flow.value = flow.value.copy(requireUninstallApproval = required)
+        }
+        override fun setRequireLogcatApproval(required: Boolean) {
+            flow.value = flow.value.copy(requireLogcatApproval = required)
         }
     }
 

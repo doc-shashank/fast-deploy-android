@@ -156,23 +156,77 @@ public sealed class CompanionBridge : ICompanionBridge
             throw new TimeoutException($"FastDeploy Companion App bridge did not respond within {maxWait.TotalSeconds:0}s.", lastError);
         }
 
-        public async Task<InstallApprovalResult> RequestAndAwaitApprovalAsync(
+        public Task<InstallApprovalResult> RequestAndAwaitApprovalAsync(
             InstallApprovalRequest request,
             TimeSpan timeout,
             CancellationToken cancellationToken = default)
         {
             var wirePayload = new WireIncomingRequest(
-                request.RequestId,
-                request.PackageName,
-                request.AppLabel,
-                request.VersionName,
-                request.VersionCode,
-                request.FileSizeBytes,
-                request.Sha256,
-                request.HostName,
-                request.TimeoutSeconds,
-                request.RequestedAtUtc.ToString("O"));
+                Action: "install",
+                RequestId: request.RequestId,
+                PackageName: request.PackageName,
+                AppLabel: request.AppLabel,
+                VersionName: request.VersionName,
+                VersionCode: request.VersionCode,
+                FileSizeBytes: request.FileSizeBytes,
+                Sha256: request.Sha256,
+                HostName: request.HostName,
+                TimeoutSeconds: request.TimeoutSeconds,
+                RequestedAtUtc: request.RequestedAtUtc.ToString("O"));
 
+            return SendAndAwaitDecisionAsync(wirePayload, timeout, cancellationToken);
+        }
+
+        public Task<InstallApprovalResult> RequestAndAwaitUninstallApprovalAsync(
+            UninstallApprovalRequest request,
+            TimeSpan timeout,
+            CancellationToken cancellationToken = default)
+        {
+            var wirePayload = new WireIncomingRequest(
+                Action: "uninstall",
+                RequestId: request.RequestId,
+                PackageName: request.PackageName,
+                AppLabel: request.PackageName,
+                VersionName: string.Empty,
+                VersionCode: 0,
+                FileSizeBytes: 0,
+                Sha256: string.Empty,
+                HostName: request.HostName,
+                TimeoutSeconds: request.TimeoutSeconds,
+                RequestedAtUtc: request.RequestedAtUtc.ToString("O"),
+                KeepData: request.KeepData);
+
+            return SendAndAwaitDecisionAsync(wirePayload, timeout, cancellationToken);
+        }
+
+        public Task<InstallApprovalResult> RequestAndAwaitLogcatApprovalAsync(
+            LogcatApprovalRequest request,
+            TimeSpan timeout,
+            CancellationToken cancellationToken = default)
+        {
+            var wirePayload = new WireIncomingRequest(
+                Action: "logcat",
+                RequestId: request.RequestId,
+                PackageName: request.PackageName ?? string.Empty,
+                AppLabel: string.IsNullOrWhiteSpace(request.PackageName) ? "Device Logcat" : request.PackageName,
+                VersionName: string.Empty,
+                VersionCode: 0,
+                FileSizeBytes: 0,
+                Sha256: string.Empty,
+                HostName: request.HostName,
+                TimeoutSeconds: request.TimeoutSeconds,
+                RequestedAtUtc: request.RequestedAtUtc.ToString("O"),
+                FilterSummary: request.FilterSummary,
+                Follow: request.Follow);
+
+            return SendAndAwaitDecisionAsync(wirePayload, timeout, cancellationToken);
+        }
+
+        private async Task<InstallApprovalResult> SendAndAwaitDecisionAsync(
+            WireIncomingRequest wirePayload,
+            TimeSpan timeout,
+            CancellationToken cancellationToken)
+        {
             var payloadJson = JsonSerializer.Serialize(wirePayload);
             var handoffMaxWait = timeout < TimeSpan.FromSeconds(4) ? timeout : TimeSpan.FromSeconds(4);
             var handoffDeadline = DateTimeOffset.UtcNow + handoffMaxWait;
@@ -186,7 +240,21 @@ public sealed class CompanionBridge : ICompanionBridge
 
                 using var postResp = await _http.SendAsync(postReq, cancellationToken);
                 if (postResp.IsSuccessStatusCode)
+                {
+                    try
+                    {
+                        var immediate = await postResp.Content.ReadFromJsonAsync<WireStatusResponse>(cancellationToken: cancellationToken);
+                        if (string.Equals(immediate?.Status, "approved", StringComparison.OrdinalIgnoreCase))
+                            return new InstallApprovalResult(ApprovalOutcome.Approved, wirePayload.RequestId, AutoApproved: true);
+                        if (string.Equals(immediate?.Status, "denied", StringComparison.OrdinalIgnoreCase))
+                            return new InstallApprovalResult(ApprovalOutcome.Denied, wirePayload.RequestId, immediate?.Message);
+                    }
+                    catch (JsonException)
+                    {
+                        // Fall through to normal polling
+                    }
                     break;
+                }
 
                 if (postResp.StatusCode == HttpStatusCode.Unauthorized && DateTimeOffset.UtcNow < handoffDeadline)
                 {
@@ -197,7 +265,7 @@ public sealed class CompanionBridge : ICompanionBridge
                 var body = await postResp.Content.ReadAsStringAsync(cancellationToken);
                 return new InstallApprovalResult(
                     ApprovalOutcome.BridgeError,
-                    request.RequestId,
+                    wirePayload.RequestId,
                     $"Companion rejected request ({(int)postResp.StatusCode}): {body}");
             }
 
@@ -209,7 +277,7 @@ public sealed class CompanionBridge : ICompanionBridge
                     cancellationToken.ThrowIfCancellationRequested();
                     try
                     {
-                        using var statusReq = new HttpRequestMessage(HttpMethod.Get, new Uri(_baseUri, $"/v1/requests/{request.RequestId}/status"));
+                        using var statusReq = new HttpRequestMessage(HttpMethod.Get, new Uri(_baseUri, $"/v1/requests/{wirePayload.RequestId}/status"));
                         statusReq.Headers.Add(CompanionConstants.TokenHeaderName, _sessionToken);
 
                         using var statusResp = await _http.SendAsync(statusReq, cancellationToken);
@@ -219,11 +287,11 @@ public sealed class CompanionBridge : ICompanionBridge
                             switch (dto?.Status?.ToLowerInvariant())
                             {
                                 case "approved":
-                                    return new InstallApprovalResult(ApprovalOutcome.Approved, request.RequestId);
+                                    return new InstallApprovalResult(ApprovalOutcome.Approved, wirePayload.RequestId);
                                 case "denied":
-                                    return new InstallApprovalResult(ApprovalOutcome.Denied, request.RequestId, dto?.Message);
+                                    return new InstallApprovalResult(ApprovalOutcome.Denied, wirePayload.RequestId, dto?.Message);
                                 case "cancelled":
-                                    return new InstallApprovalResult(ApprovalOutcome.TimedOut, request.RequestId, dto?.Message);
+                                    return new InstallApprovalResult(ApprovalOutcome.TimedOut, wirePayload.RequestId, dto?.Message);
                             }
                         }
                     }
@@ -238,12 +306,12 @@ public sealed class CompanionBridge : ICompanionBridge
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 using var cancelCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                await TryCancelAsync(request.RequestId, cancelCts.Token);
+                await TryCancelAsync(wirePayload.RequestId, cancelCts.Token);
                 throw;
             }
 
-            await TryCancelAsync(request.RequestId, cancellationToken);
-            return new InstallApprovalResult(ApprovalOutcome.TimedOut, request.RequestId, "Approval timed out.");
+            await TryCancelAsync(wirePayload.RequestId, cancellationToken);
+            return new InstallApprovalResult(ApprovalOutcome.TimedOut, wirePayload.RequestId, "Approval timed out.");
         }
 
         public async Task ReportCompletionAsync(InstallCompletionNotification notification, CancellationToken cancellationToken = default)
@@ -296,6 +364,7 @@ public sealed class CompanionBridge : ICompanionBridge
     }
 
     private sealed record WireIncomingRequest(
+        [property: JsonPropertyName("action")] string Action,
         [property: JsonPropertyName("requestId")] string RequestId,
         [property: JsonPropertyName("packageName")] string PackageName,
         [property: JsonPropertyName("appLabel")] string AppLabel,
@@ -305,7 +374,10 @@ public sealed class CompanionBridge : ICompanionBridge
         [property: JsonPropertyName("sha256")] string Sha256,
         [property: JsonPropertyName("hostName")] string HostName,
         [property: JsonPropertyName("timeoutSeconds")] int TimeoutSeconds,
-        [property: JsonPropertyName("requestedAtUtc")] string RequestedAtUtc
+        [property: JsonPropertyName("requestedAtUtc")] string RequestedAtUtc,
+        [property: JsonPropertyName("keepData")] bool KeepData = false,
+        [property: JsonPropertyName("filterSummary")] string? FilterSummary = null,
+        [property: JsonPropertyName("follow")] bool Follow = false
     );
 
     private sealed record WireStatusResponse(

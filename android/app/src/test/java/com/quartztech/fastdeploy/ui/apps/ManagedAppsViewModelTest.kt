@@ -1,12 +1,14 @@
 package com.quartztech.fastdeploy.ui.apps
 
 import com.quartztech.fastdeploy.data.model.ActiveDeployState
+import com.quartztech.fastdeploy.data.model.AppSettings
 import com.quartztech.fastdeploy.data.model.CompleteInstallPayload
 import com.quartztech.fastdeploy.data.model.DeployHistoryEntry
 import com.quartztech.fastdeploy.data.model.IncomingInstallRequest
 import com.quartztech.fastdeploy.data.model.ManagedApp
 import com.quartztech.fastdeploy.data.repository.DeployBridgeRepository
 import com.quartztech.fastdeploy.data.repository.ManagedAppsRepository
+import com.quartztech.fastdeploy.data.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -60,7 +62,8 @@ class ManagedAppsViewModelTest {
         )
         val appsRepo = FakeManagedAppsRepository(listOf(sampleApp))
         val bridgeRepo = FakeDeployBridgeRepository()
-        val vm = ManagedAppsViewModel(appsRepo, bridgeRepo)
+        val settingsRepo = FakeSettingsRepository()
+        val vm = ManagedAppsViewModel(appsRepo, bridgeRepo, settingsRepo)
 
         val collectJob = backgroundScope.launch { vm.uiState.collect() }
         advanceUntilIdle()
@@ -91,7 +94,28 @@ class ManagedAppsViewModelTest {
         advanceUntilIdle()
         assertNull(vm.uiState.value.selectedHistoryPackage)
 
+        // Settings defaults and toggles
+        assertTrue(vm.uiState.value.settings.requireUninstallApproval)
+        assertFalse(vm.uiState.value.settings.requireLogcatApproval)
+        vm.setRequireUninstallApproval(false)
+        vm.setRequireLogcatApproval(true)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.settings.requireUninstallApproval)
+        assertTrue(vm.uiState.value.settings.requireLogcatApproval)
+
         collectJob.cancel()
+    }
+
+    private class FakeSettingsRepository : SettingsRepository {
+        private val flow = MutableStateFlow(AppSettings())
+        override val settingsStream: Flow<AppSettings> = flow
+        override fun getSettingsSync(): AppSettings = flow.value
+        override fun setRequireUninstallApproval(required: Boolean) {
+            flow.value = flow.value.copy(requireUninstallApproval = required)
+        }
+        override fun setRequireLogcatApproval(required: Boolean) {
+            flow.value = flow.value.copy(requireLogcatApproval = required)
+        }
     }
 
     private class FakeManagedAppsRepository(initial: List<ManagedApp>) : ManagedAppsRepository {

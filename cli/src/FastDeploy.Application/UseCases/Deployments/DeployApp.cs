@@ -64,10 +64,10 @@ public sealed class DeployAppHandler(
         if (await adb.GetVersionAsync(cancellationToken) is null)
             return DeployErrors.AdbUnavailable(adb.ExecutablePath);
 
-        ResolvedTarget? resolved;
+        ResolvedDeviceTarget? resolved;
         try
         {
-            resolved = await ResolveAndConnectAsync(device, cancellationToken);
+            resolved = await DeviceTargetResolver.ResolveAndConnectAsync(device, adb, cancellationToken);
         }
         catch (InvalidOperationException ex)
         {
@@ -164,52 +164,4 @@ public sealed class DeployAppHandler(
                 launchOutput);
         }
     }
-
-    private async Task<ResolvedTarget?> ResolveAndConnectAsync(Device device, CancellationToken cancellationToken)
-    {
-        var online = (await adb.ListDevicesAsync(cancellationToken))
-            .Where(d => string.Equals(d.State, "device", StringComparison.OrdinalIgnoreCase))
-            .ToList();
-
-        foreach (var candidate in online)
-        {
-            if (device.MatchesTransport(candidate.TransportId))
-                return new ResolvedTarget(candidate.TransportId, candidate.TransportId.Contains(':') ? candidate.TransportId : null);
-        }
-
-        if (!string.IsNullOrWhiteSpace(device.Serial))
-        {
-            foreach (var candidate in online)
-            {
-                var serial = await adb.GetPropAsync(candidate.TransportId, "ro.serialno", cancellationToken);
-                if (string.Equals(serial, device.Serial, StringComparison.OrdinalIgnoreCase))
-                    return new ResolvedTarget(candidate.TransportId, candidate.TransportId.Contains(':') ? candidate.TransportId : null);
-            }
-        }
-
-        var mdnsServices = await adb.ListMdnsServicesAsync(cancellationToken);
-        var mdnsMatch = mdnsServices.FirstOrDefault(s =>
-            s.ServiceType.Contains("_adb-tls-connect", StringComparison.OrdinalIgnoreCase) &&
-            device.MatchesMdnsService(s.ServiceName));
-
-        if (mdnsMatch is not null)
-        {
-            var connectRes = await adb.ConnectAsync(mdnsMatch.Endpoint, cancellationToken);
-            if (AdbDiscoveryHelpers.IsConnectSuccessful(connectRes))
-                return new ResolvedTarget(mdnsMatch.Endpoint, mdnsMatch.Endpoint);
-        }
-
-        if (!string.IsNullOrWhiteSpace(device.LastEndpoint))
-        {
-            var connectRes = await adb.ConnectAsync(device.LastEndpoint, cancellationToken);
-            if (AdbDiscoveryHelpers.IsConnectSuccessful(connectRes))
-            {
-                return new ResolvedTarget(device.LastEndpoint, device.LastEndpoint);
-            }
-        }
-
-        return null;
-    }
-
-    private sealed record ResolvedTarget(string AdbTarget, string? Endpoint);
 }

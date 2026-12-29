@@ -3,6 +3,7 @@ package com.quartztech.fastdeploy.data.repository
 import com.quartztech.fastdeploy.BuildConfig
 import com.quartztech.fastdeploy.data.model.ActiveDeployState
 import com.quartztech.fastdeploy.data.model.ApprovalStatus
+import com.quartztech.fastdeploy.data.model.BridgeRequestAction
 import com.quartztech.fastdeploy.data.model.CompleteInstallPayload
 import com.quartztech.fastdeploy.data.model.IncomingInstallRequest
 import com.quartztech.fastdeploy.data.source.bridge.LocalBridgeServer
@@ -32,6 +33,7 @@ interface DeployBridgeRepository {
 
 internal class DefaultDeployBridgeRepository @Inject constructor(
     private val managedAppsRepository: ManagedAppsRepository,
+    private val settingsRepository: SettingsRepository,
     private val notifications: InstallNotificationDataSource,
     @ApplicationScope private val externalScope: CoroutineScope,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher
@@ -82,18 +84,46 @@ internal class DefaultDeployBridgeRepository @Inject constructor(
 
     override fun expectedToken(): String? = activeToken
 
-    override fun onIncomingRequest(request: IncomingInstallRequest) {
-        requests[request.requestId] = request
-        recordStatus(request.requestId, ApprovalStatus.PENDING)
-        val isUpgrade = managedAppsRepository.isPackageInstalledSync(request.packageName)
+    override fun onIncomingRequest(request: IncomingInstallRequest): ApprovalStatus {
+        val enriched = if (request.action == BridgeRequestAction.UNINSTALL) {
+            val liveLabel = managedAppsRepository.getInstalledAppLabelSync(request.packageName)
+            if (!liveLabel.isNullOrBlank()) request.copy(appLabel = liveLabel) else request
+        } else {
+            request
+        }
+
+        val settings = settingsRepository.getSettingsSync()
+        val requiresApproval = when (enriched.action) {
+            BridgeRequestAction.INSTALL -> true
+            BridgeRequestAction.UNINSTALL -> settings.requireUninstallApproval
+            BridgeRequestAction.LOGCAT -> settings.requireLogcatApproval
+        }
+
+        if (!requiresApproval) {
+            if (enriched.action == BridgeRequestAction.UNINSTALL) {
+                requests[enriched.requestId] = enriched
+            }
+            recordStatus(enriched.requestId, ApprovalStatus.APPROVED)
+            scheduleIdleShutdown(delayMs = 15_000L)
+            return ApprovalStatus.APPROVED
+        }
+
+        requests[enriched.requestId] = enriched
+        recordStatus(enriched.requestId, ApprovalStatus.PENDING)
+        val isUpgrade = enriched.action == BridgeRequestAction.INSTALL &&
+            managedAppsRepository.isPackageInstalledSync(enriched.packageName)
+        val isManagedApp = enriched.action != BridgeRequestAction.UNINSTALL ||
+            managedAppsRepository.isManagedAppSync(enriched.packageName)
         _activeState.value = ActiveDeployState.AwaitingConfirmation(
-            request = request,
+            request = enriched,
             isUpgrade = isUpgrade,
-            receivedAtEpochMs = System.currentTimeMillis()
+            receivedAtEpochMs = System.currentTimeMillis(),
+            isManagedApp = isManagedApp
         )
-        notifications.showIncomingInstallNotification(request)
-        scheduleIdleShutdown(delayMs = (request.timeoutSeconds + 180) * 1000L)
-        scheduleApprovalWatchdog(request)
+        notifications.showIncomingInstallNotification(enriched)
+        scheduleIdleShutdown(delayMs = (enriched.timeoutSeconds + 180) * 1000L)
+        scheduleApprovalWatchdog(enriched)
+        return ApprovalStatus.PENDING
     }
 
     override fun getRequestStatus(requestId: String): ApprovalStatus? = statuses[requestId]
@@ -122,18 +152,34 @@ internal class DefaultDeployBridgeRepository @Inject constructor(
         }
         val req = requests.remove(requestId) ?: return
         externalScope.launch(ioDispatcher) {
-            managedAppsRepository.recordDeployment(req, payload)
+            when (req.action) {
+                BridgeRequestAction.INSTALL -> managedAppsRepository.recordDeployment(req, payload)
+                BridgeRequestAction.UNINSTALL -> managedAppsRepository.recordUninstall(req, payload)
+                BridgeRequestAction.LOGCAT -> Unit
+            }
         }
         notifications.dismissIncomingNotification()
-        _activeState.value = ActiveDeployState.Completed(
-            request = req,
-            success = payload.success,
-            message = if (payload.success) {
-                "Installed ${req.appLabel} (${req.versionName})"
-            } else {
-                payload.adbOutput.ifBlank { "Installation failed" }
+        val wasPrompting = _activeState.value !is ActiveDeployState.Idle
+        if (wasPrompting) {
+            val doneMessage = when (req.action) {
+                BridgeRequestAction.UNINSTALL -> if (payload.success) {
+                    "Uninstalled ${req.appLabel}"
+                } else {
+                    payload.adbOutput.ifBlank { "Uninstallation failed" }
+                }
+                BridgeRequestAction.LOGCAT -> "Logcat session completed"
+                BridgeRequestAction.INSTALL -> if (payload.success) {
+                    "Installed ${req.appLabel} (${req.versionName})"
+                } else {
+                    payload.adbOutput.ifBlank { "Installation failed" }
+                }
             }
-        )
+            _activeState.value = ActiveDeployState.Completed(
+                request = req,
+                success = payload.success,
+                message = doneMessage
+            )
+        }
         scheduleIdleShutdown(delayMs = 8_000L)
     }
 
@@ -141,6 +187,12 @@ internal class DefaultDeployBridgeRepository @Inject constructor(
         val req = requests[requestId] ?: return
         recordStatus(requestId, ApprovalStatus.APPROVED)
         notifications.dismissIncomingNotification()
+        if (req.action == BridgeRequestAction.LOGCAT) {
+            requests.remove(requestId)
+            _activeState.value = ActiveDeployState.Idle
+            scheduleIdleShutdown(delayMs = 5_000L)
+            return
+        }
         _activeState.value = ActiveDeployState.Installing(req)
         scheduleInstallWatchdog(req)
     }

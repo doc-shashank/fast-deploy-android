@@ -1,6 +1,7 @@
 package com.quartztech.fastdeploy.data.source.bridge
 
 import com.quartztech.fastdeploy.data.model.ApprovalStatus
+import com.quartztech.fastdeploy.data.model.BridgeRequestAction
 import com.quartztech.fastdeploy.data.model.CompleteInstallPayload
 import com.quartztech.fastdeploy.data.model.IncomingInstallRequest
 import org.json.JSONObject
@@ -17,12 +18,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal class LocalBridgeServer(
     private val port: Int = DEFAULT_PORT,
-    private val appVersion: String = "0.0.2",
+    private val appVersion: String = "0.0.3",
     private val handler: BridgeRequestHandler
 ) {
     interface BridgeRequestHandler {
         fun expectedToken(): String?
-        fun onIncomingRequest(request: IncomingInstallRequest)
+        fun onIncomingRequest(request: IncomingInstallRequest): ApprovalStatus
         fun getRequestStatus(requestId: String): ApprovalStatus?
         fun onCancelRequest(requestId: String): Boolean
         fun onCompleteRequest(requestId: String, payload: CompleteInstallPayload)
@@ -115,24 +116,37 @@ internal class LocalBridgeServer(
         if (req.method == "POST" && req.path == "/v1/requests") {
             return try {
                 val obj = JSONObject(req.body)
+                val action = BridgeRequestAction.fromWire(obj.optString("action", "install"))
+                val packageName = obj.optString("packageName", "")
+                if (action != BridgeRequestAction.LOGCAT && packageName.isBlank()) {
+                    return HttpResponse(400, "Bad Request", """{"error":"packageName_required"}""")
+                }
                 val incoming = IncomingInstallRequest(
                     requestId = obj.getString("requestId"),
-                    packageName = obj.getString("packageName"),
-                    appLabel = obj.optString("appLabel", obj.getString("packageName")),
+                    packageName = packageName,
+                    appLabel = obj.optString("appLabel", packageName.ifBlank { "Device Logcat" }),
                     versionName = obj.optString("versionName", "unknown"),
                     versionCode = obj.optLong("versionCode", 0L),
                     fileSizeBytes = obj.optLong("fileSizeBytes", 0L),
                     sha256 = obj.optString("sha256", ""),
                     hostName = obj.optString("hostName", "Unknown Host"),
                     timeoutSeconds = obj.optInt("timeoutSeconds", 60),
-                    requestedAtUtc = obj.optString("requestedAtUtc", "")
+                    requestedAtUtc = obj.optString("requestedAtUtc", ""),
+                    action = action,
+                    keepData = obj.optBoolean("keepData", false),
+                    filterSummary = obj.optString("filterSummary", ""),
+                    follow = obj.optBoolean("follow", false)
                 )
-                handler.onIncomingRequest(incoming)
+                val initialStatus = handler.onIncomingRequest(incoming)
                 val resp = JSONObject()
                     .put("requestId", incoming.requestId)
-                    .put("status", ApprovalStatus.PENDING.wireValue)
+                    .put("status", initialStatus.wireValue)
                     .toString()
-                HttpResponse(202, "Accepted", resp)
+                if (initialStatus == ApprovalStatus.APPROVED) {
+                    HttpResponse(200, "OK", resp)
+                } else {
+                    HttpResponse(202, "Accepted", resp)
+                }
             } catch (e: Exception) {
                 HttpResponse(400, "Bad Request", JSONObject().put("error", e.message ?: "invalid_json").toString())
             }

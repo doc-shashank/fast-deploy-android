@@ -3,7 +3,7 @@
 ; Licensed under GNU AGPL-3.0
 
 #ifndef AppVersion
-  #define AppVersion "0.0.2"
+  #define AppVersion "0.0.3"
 #endif
 
 [Setup]
@@ -18,7 +18,7 @@ DefaultGroupName=FastDeploy
 AllowNoIcons=yes
 LicenseFile=..\LICENSE
 OutputDir=..\artifacts
-OutputBaseFilename=FastDeploySetup-{#AppVersion}
+OutputBaseFilename=fast-deploy-v{#AppVersion}-setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern

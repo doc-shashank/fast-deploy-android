@@ -57,7 +57,7 @@ It consists of three parts:
 │       │       └── theme/             # Material 3 Compose theme
 │       └── test/java/com/quartztech/fastdeploy/ # JVM unit tests (Bridge, Repositories, ViewModel)
 └── installer/
-    └── fastdeploy.iss                 # Inno Setup 6 script (builds FastDeploySetup-<VERSION>.exe)
+    └── fastdeploy.iss                 # Inno Setup 6 script (builds fast-deploy-v<VERSION>-setup.exe)
 ```
 
 Ignored working/output directories (do not commit): `staging/`, `artifacts/`, `plans/`, `installer/output/`, `bin/`, `obj/`, `android/build/`, `android/app/build/`.
@@ -72,7 +72,7 @@ Strict 4-layer Clean Architecture verified by `FastDeploy.ArchitectureTests/Clea
 
 - **Layer flow:** `FastDeploy.Domain` → `FastDeploy.Application` → `FastDeploy.Infrastructure` & `FastDeploy.Cli`.
 - **`FastDeploy.Domain`:** Zero external or framework dependencies (must NOT reference `FastDeploy.Application`, `FastDeploy.Infrastructure`, `FastDeploy.Cli`, `System.CommandLine`, `System.Console`, `System.Text.Json`, or `Microsoft.Extensions`). Domain entities (`Device`, `ApkArtifact`) must have **no public setters**.
-- **`FastDeploy.Application`:** Contains use-case handlers (`DeployApp`, `RegisterDevice`, `ListDevices`, `RemoveDevice`, `GetDoctorReport`) and port interfaces (`IAdbGateway`, `IApkInspector`, `ICompanionBridge`, `IDeviceRepository`, `IQrPairingServer`). Must NOT depend on `FastDeploy.Infrastructure`, `FastDeploy.Cli`, `System.CommandLine`, `System.Console`, or `Spectre.Console`.
+- **`FastDeploy.Application`:** Contains use-case handlers (`DeployApp`, `UninstallApp`, `RegisterDevice`, `ListDevices`, `RemoveDevice`, `GetDoctorReport`, `GetLogcat`) and port interfaces (`IAdbGateway`, `IApkInspector`, `ICompanionBridge`, `IDeviceRepository`, `IQrPairingServer`). Must NOT depend on `FastDeploy.Infrastructure`, `FastDeploy.Cli`, `System.CommandLine`, `System.Console`, or `Spectre.Console`.
 - **`FastDeploy.Infrastructure`:** Implements ports (`AdbGateway`, `ApkInspector`, `CompanionBridge`, `JsonDeviceRepository`, `LocalQrPairingServer`, `CompanionApkLocator`). Must NOT depend on `FastDeploy.Cli`, `System.CommandLine`, or `Spectre.Console`.
 - **`FastDeploy.Cli`:** Composition root using `.NET Generic Host` (`Microsoft.Extensions.Hosting`) and `System.CommandLine 2.0.0`. Classes under `FastDeploy.Cli.Commands` must NOT depend on `FastDeploy.Infrastructure` directly—only on Application handlers/ports.
 - **Persistence:** `JsonDeviceRepository` stores registered devices at `%APPDATA%\FastDeploy\devices.json` using atomic temp-file writes and a `SemaphoreSlim` lock.

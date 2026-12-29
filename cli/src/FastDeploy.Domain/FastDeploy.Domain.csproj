@@ -3,7 +3,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>FastDeploy.Domain</RootNamespace>
-    <Version>0.0.2</Version>
+    <Version>0.0.3</Version>
     <Authors>Shashank Agrahari (doc-shashank)</Authors>
     <Copyright>Copyright Shashank Agrahari (doc-shashank) 2026-27</Copyright>
     <ImplicitUsings>enable</ImplicitUsings>

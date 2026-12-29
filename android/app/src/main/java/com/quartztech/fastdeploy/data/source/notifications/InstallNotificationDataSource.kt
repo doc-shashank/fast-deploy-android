@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.quartztech.fastdeploy.MainActivity
+import com.quartztech.fastdeploy.data.model.BridgeRequestAction
 import com.quartztech.fastdeploy.data.model.IncomingInstallRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -58,10 +59,19 @@ internal class AndroidInstallNotificationDataSource @Inject constructor(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val (title, text) = when (request.action) {
+            BridgeRequestAction.UNINSTALL ->
+                "Approve uninstall: ${request.appLabel}" to "${request.packageName} from ${request.hostName}"
+            BridgeRequestAction.LOGCAT ->
+                "Approve logcat access" to "${request.filterSummary.ifBlank { "Device logs" }} from ${request.hostName}"
+            BridgeRequestAction.INSTALL ->
+                "Approve install: ${request.appLabel}" to "${request.packageName} (${request.versionName}) from ${request.hostName}"
+        }
+
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("Approve install: ${request.appLabel}")
-            .setContentText("${request.packageName} (${request.versionName}) from ${request.hostName}")
+            .setContentTitle(title)
+            .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setAutoCancel(true)

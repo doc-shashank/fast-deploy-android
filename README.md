@@ -59,12 +59,16 @@ fastdeploy device list
 fastdeploy device remove pixel7
 ```
 
-#### 3. Deploy an APK & Diagnose Environment
+#### 3. Deploy, Uninstall, Logcat & Diagnostics
 ```powershell
 fastdeploy deploy --device pixel7 --app .\app-debug.apk
 fastdeploy deploy --device pixel7 --app .\app-debug.apk --timeout 90 --allow-downgrade --launch
+fastdeploy uninstall --device pixel7 --package com.example.app [--keep-data]
+fastdeploy logcat --device pixel7 --package com.example.app [--level W] [--clear]
+fastdeploy logcat --device pixel7 --package com.example.app --lines 100 --json
 fastdeploy doctor
 ```
+- **Configurable On-Device Approvals:** Open the FastDeploy Companion App settings (gear icon) to toggle **"Require approval for uninstalls"** (default ON) and **"Require approval for logcat"** (default OFF). App installations always require on-device approval.
 
 ---
 
@@ -108,7 +112,7 @@ FastDeploy is designed to be called directly by AI agents in non-interactive ter
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-This runs all C# test suites (including `NetArchTest.Rules`), runs the Android architectural self-audit and JVM unit tests, compiles the R8-minified Companion APK (`com.quartztech.fastdeploy` v`0.0.2`), publishes the framework-dependent `.NET 10` CLI (`v0.0.2`), and builds `artifacts\FastDeploySetup-0.0.2.exe`.
+This runs all C# test suites (including `NetArchTest.Rules`), runs the Android architectural self-audit and JVM unit tests, compiles the R8-minified Companion APK (`com.quartztech.fastdeploy` v`0.0.3`), publishes the framework-dependent `.NET 10` CLI (`v0.0.3`), and builds `artifacts\fast-deploy-v0.0.3-setup.exe`.
 
 ---
 

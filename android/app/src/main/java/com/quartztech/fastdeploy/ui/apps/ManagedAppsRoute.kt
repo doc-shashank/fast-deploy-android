@@ -34,6 +34,8 @@ fun ManagedAppsRoute(
         onDenyIncoming = viewModel::denyIncoming,
         onDismissCompleted = viewModel::dismissCompleted,
         onDismissStalledInstall = viewModel::dismissStalledInstall,
+        onRequireUninstallApprovalChange = viewModel::setRequireUninstallApproval,
+        onRequireLogcatApprovalChange = viewModel::setRequireLogcatApproval,
         onMessageShown = viewModel::onMessageShown,
         modifier = modifier
     )

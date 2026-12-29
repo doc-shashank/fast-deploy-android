@@ -23,5 +23,5 @@ public sealed class SystemHostEnvironmentInfo : IHostEnvironmentInfo
     public string CliVersion =>
         (Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly())
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Split('+')[0]
-        ?? "0.0.2";
+        ?? "0.0.3";
 }

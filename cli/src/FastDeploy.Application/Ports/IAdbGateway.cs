@@ -25,6 +25,12 @@ public sealed record AdbForwardSnapshot(
     string Remote
 );
 
+public sealed record LogcatAdbFilter(
+    int? Pid = null,
+    IReadOnlyList<string>? Tags = null,
+    string? MinLevel = null
+);
+
 public interface IAdbGateway
 {
     string ExecutablePath { get; }
@@ -36,6 +42,16 @@ public interface IAdbGateway
     Task<string?> GetPropAsync(string target, string propertyName, CancellationToken cancellationToken = default);
     Task<bool> IsPackageInstalledAsync(string target, string packageName, CancellationToken cancellationToken = default);
     Task<AdbOperationResult> InstallApkAsync(string target, string apkPath, bool allowDowngrade, bool grantPermissions, CancellationToken cancellationToken = default);
+    Task<AdbOperationResult> UninstallPackageAsync(string target, string packageName, bool keepData, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AdbOperationResult(-1, string.Empty, "UninstallPackageAsync not implemented."));
+    Task<int?> GetProcessIdAsync(string target, string packageName, CancellationToken cancellationToken = default) =>
+        Task.FromResult<int?>(null);
+    Task<AdbOperationResult> ClearLogcatAsync(string target, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AdbOperationResult(0, string.Empty, string.Empty));
+    Task<AdbOperationResult> GetLogcatSnapshotAsync(string target, LogcatAdbFilter filter, int maxLines, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AdbOperationResult(-1, string.Empty, "GetLogcatSnapshotAsync not implemented."));
+    Task<int> StreamLogcatAsync(string target, LogcatAdbFilter filter, Action<string> onLine, CancellationToken cancellationToken = default) =>
+        Task.FromResult(-1);
     Task<IReadOnlyList<AdbForwardSnapshot>> ListForwardsAsync(string target, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<AdbForwardSnapshot>>([]);
     Task<int> ForwardToDevicePortAsync(string target, int devicePort, CancellationToken cancellationToken = default);

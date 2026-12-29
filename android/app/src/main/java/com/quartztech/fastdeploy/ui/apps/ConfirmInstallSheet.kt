@@ -15,9 +15,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.quartztech.fastdeploy.data.model.ActiveDeployState
+import com.quartztech.fastdeploy.data.model.BridgeRequestAction
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -109,6 +114,35 @@ private fun AwaitingConfirmationContent(
     val remainingFraction = 1f - (elapsedMs.toFloat() / totalMs.toFloat())
     val remainingSec = ((totalMs - elapsedMs) / 1000L).coerceAtLeast(0L)
 
+    val isUninstall = req.action == BridgeRequestAction.UNINSTALL
+    val isLogcat = req.action == BridgeRequestAction.LOGCAT
+
+    val headerIcon = when (req.action) {
+        BridgeRequestAction.UNINSTALL -> Icons.Outlined.DeleteOutline
+        BridgeRequestAction.LOGCAT -> Icons.Outlined.Terminal
+        BridgeRequestAction.INSTALL -> Icons.Outlined.VerifiedUser
+    }
+    val headerContainerColor = if (isUninstall) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val headerTintColor = if (isUninstall) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val headerTitle = when (req.action) {
+        BridgeRequestAction.UNINSTALL -> "Approve App Uninstall"
+        BridgeRequestAction.LOGCAT -> "Approve Logcat Access"
+        BridgeRequestAction.INSTALL -> if (state.isUpgrade) "Approve App Update" else "Approve New Install"
+    }
+    val approveLabel = when (req.action) {
+        BridgeRequestAction.UNINSTALL -> "Approve & Uninstall"
+        BridgeRequestAction.LOGCAT -> "Approve Logcat"
+        BridgeRequestAction.INSTALL -> "Approve & Install"
+    }
+
     Column(modifier = Modifier.padding(22.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -118,18 +152,18 @@ private fun AwaitingConfirmationContent(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(headerContainerColor),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.VerifiedUser,
+                    imageVector = headerIcon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = headerTintColor
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (state.isUpgrade) "Approve App Update" else "Approve New Install",
+                    text = headerTitle,
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
@@ -137,6 +171,34 @@ private fun AwaitingConfirmationContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        if (isUninstall && !state.isManagedApp) {
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Not installed via FastDeploy",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
             }
         }
 
@@ -151,11 +213,29 @@ private fun AwaitingConfirmationContent(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                MetadataRow("App", req.appLabel)
-                MetadataRow("Package", req.packageName, mono = true)
-                MetadataRow("Version", "${req.versionName} (${req.versionCode})")
-                MetadataRow("Size", formatBytes(req.fileSizeBytes))
-                MetadataRow("SHA-256", req.sha256.take(16) + "…", mono = true)
+                when (req.action) {
+                    BridgeRequestAction.UNINSTALL -> {
+                        MetadataRow("App", req.appLabel)
+                        MetadataRow("Package", req.packageName, mono = true)
+                        MetadataRow("Keep Data", if (req.keepData) "Yes (-k)" else "No (full removal)")
+                    }
+                    BridgeRequestAction.LOGCAT -> {
+                        if (req.packageName.isNotBlank()) {
+                            MetadataRow("Package", req.packageName, mono = true)
+                        }
+                        MetadataRow("Mode", if (req.follow) "Live stream" else "Snapshot")
+                        if (req.filterSummary.isNotBlank()) {
+                            MetadataRow("Filter", req.filterSummary, mono = true)
+                        }
+                    }
+                    BridgeRequestAction.INSTALL -> {
+                        MetadataRow("App", req.appLabel)
+                        MetadataRow("Package", req.packageName, mono = true)
+                        MetadataRow("Version", "${req.versionName} (${req.versionCode})")
+                        MetadataRow("Size", formatBytes(req.fileSizeBytes))
+                        MetadataRow("SHA-256", req.sha256.take(16) + "…", mono = true)
+                    }
+                }
             }
         }
 
@@ -201,9 +281,17 @@ private fun AwaitingConfirmationContent(
             Button(
                 onClick = onApprove,
                 shape = RoundedCornerShape(12.dp),
+                colors = if (isUninstall) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
                 modifier = Modifier.weight(1.3f)
             ) {
-                Text("Approve & Install")
+                Text(approveLabel)
             }
         }
     }
@@ -229,13 +317,14 @@ private fun InstallingContent(
     ) {
         CircularProgressIndicator(modifier = Modifier.size(40.dp), strokeWidth = 3.dp)
         Spacer(Modifier.height(16.dp))
+        val isUninstall = state.request.action == BridgeRequestAction.UNINSTALL
         Text(
-            text = "Installing ${state.request.appLabel}…",
+            text = if (isUninstall) "Uninstalling ${state.request.appLabel}…" else "Installing ${state.request.appLabel}…",
             style = MaterialTheme.typography.titleMedium
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Streaming APK over Wireless ADB",
+            text = if (isUninstall) "Removing package via Wireless ADB" else "Streaming APK over Wireless ADB",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -266,8 +355,14 @@ private fun CompletedContent(
             modifier = Modifier.size(44.dp)
         )
         Spacer(Modifier.height(12.dp))
+        val isUninstall = state.request.action == BridgeRequestAction.UNINSTALL
         Text(
-            text = if (state.success) "Deployment Complete" else "Installation Failed",
+            text = when {
+                isUninstall && state.success -> "Uninstall Complete"
+                isUninstall -> "Uninstall Failed"
+                state.success -> "Deployment Complete"
+                else -> "Installation Failed"
+            },
             style = MaterialTheme.typography.titleMedium
         )
         Spacer(Modifier.height(6.dp))
